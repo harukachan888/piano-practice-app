@@ -1,12 +1,13 @@
 import gc
 import json
+import mimetypes
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, jsonify, render_template, request, send_file
 import numpy as np
 from scipy.io import wavfile
 from scipy.signal import stft
@@ -77,7 +78,6 @@ def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray) -> np.ndarray:
         return chroma
     f_valid = freqs[valid]
     m_valid = mag[valid] ** 2
-    # A4 = 440Hz を基準にMIDIノート番号へ変換
     midi = 69.0 + 12.0 * np.log2(f_valid / 440.0)
     pitch_class = np.mod(np.round(midi).astype(int), 12)
     for pc in range(12):
@@ -93,7 +93,6 @@ def extract_features(audio_path: str, hop_length: int = HOP_LENGTH):
     if y.size == 0:
         raise ValueError("音声データが空でした")
 
-    # 無音部分を軽くカット
     abs_y = np.abs(y)
     peak = float(np.max(abs_y))
     if peak > 0:
@@ -162,6 +161,8 @@ def discover_repo_audio_songs():
                 continue
             if p.suffix.lower() not in AUDIO_EXTS:
                 continue
+            if folder == REF_DIR and re.search(r"_(right|left|both)$", p.stem.lower()):
+                continue
             stem = p.stem.strip()
             key = stem.lower()
             if key in seen_stems:
@@ -182,17 +183,60 @@ def discover_repo_audio_songs():
     return songs
 
 
-def find_audio_for_song_id(song_id: str):
-    for s in discover_repo_audio_songs():
+def find_audio_for_song_id(song_id: str, part: str = "both"):
+    if not song_id:
+        return None
+
+    # 1. 画面から登録されたお手本ファイル（パート指定 → both → 任意のパート）
+    candidates = [
+        REF_DIR / f"{song_id}_{part}",
+        REF_DIR / f"{song_id}_both",
+    ]
+    for base_candidate in candidates:
+        for ext in AUDIO_EXTS:
+            p = Path(f"{base_candidate}{ext}")
+            if p.exists():
+                return p
+
+    for ext in AUDIO_EXTS:
+        for p in REF_DIR.glob(f"{song_id}_*{ext}"):
+            if p.is_file():
+                return p
+
+    # 2. リポジトリ内の音声ファイル（ID完全一致 → 小文字一致）
+    songs = discover_repo_audio_songs()
+    for s in songs:
         if s["id"] == song_id:
             candidate = BASE_DIR / s["audio_file"]
             if candidate.exists():
                 return candidate
+
+    target_lower = song_id.lower()
+    for s in songs:
+        if s["id"].lower() == target_lower:
+            candidate = BASE_DIR / s["audio_file"]
+            if candidate.exists():
+                return candidate
+
     return None
 
 
+def guess_audio_mimetype(path: Path) -> str:
+    ext = path.suffix.lower()
+    mapping = {
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".m4a": "audio/mp4",
+        ".ogg": "audio/ogg",
+        ".flac": "audio/flac",
+    }
+    if ext in mapping:
+        return mapping[ext]
+    guessed, _ = mimetypes.guess_type(str(path))
+    return guessed or "application/octet-stream"
+
+
 def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray, user_rms: np.ndarray):
-    """進行度を揃えてコサイン類似度とリズムのズレを計算する軽量関数"""
     n_ref = max(1, ref_chroma.shape[1])
     n_usr = max(1, user_chroma.shape[1])
     steps = min(max(n_ref, n_usr), 600)
@@ -212,7 +256,6 @@ def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray,
     else:
         avg_sim = float(np.mean(np.clip(dots, 0.0, 1.0)))
 
-    # エネルギーの山（拍・フレーズの強弱）の進行差をリズム安定度の目安にする
     r_energy = np.linalg.norm(ref_chroma, axis=0)
     u_energy = np.linalg.norm(user_chroma, axis=0)
     r_pos = float(np.argmax(r_energy)) / max(1, n_ref - 1) if r_energy.size > 0 else 0.5
@@ -303,6 +346,21 @@ def api_songs():
     return jsonify({"songs": discover_repo_audio_songs()})
 
 
+@app.route("/api/ref_audio", methods=["GET"])
+def api_ref_audio():
+    """選択中の曲・パートのお手本音声ファイルを再生用に返す"""
+    song_id = request.args.get("song_id", "")
+    part = request.args.get("part", "both")
+    audio_path = find_audio_for_song_id(song_id, part=part)
+    if audio_path is None or not audio_path.exists():
+        return jsonify({"error": "お手本音声が見つかりません"}), 404
+    return send_file(
+        audio_path,
+        mimetype=guess_audio_mimetype(audio_path),
+        conditional=True,
+    )
+
+
 @app.route("/api/score", methods=["POST"])
 def api_score():
     if "audio" not in request.files:
@@ -318,7 +376,7 @@ def api_score():
         if alt_json.exists():
             ref_path = alt_json
         else:
-            src_audio = find_audio_for_song_id(song_id)
+            src_audio = find_audio_for_song_id(song_id, part=part)
             if src_audio is not None:
                 build_ref_json_from_audio(src_audio, ref_path)
             else:
@@ -352,7 +410,7 @@ def api_score():
 
 @app.route("/api/register_ref", methods=["POST"])
 def api_register_ref():
-    """Web画面からお手本音源をアップロードしてJSON登録するエンドポイント"""
+    """Web画面からお手本音源をアップロードしてJSON登録＆再生用音声保存をするエンドポイント"""
     if "audio" not in request.files:
         return jsonify({"error": "音声ファイルが送られていません"}), 400
 
@@ -360,11 +418,22 @@ def api_register_ref():
     song_id = request.form.get("song_id", "sample1")
     part = request.form.get("part", "both")
 
-    suffix = Path(audio_file.filename or "ref.wav").suffix or ".wav"
+    suffix = Path(audio_file.filename or "ref.wav").suffix.lower() or ".wav"
+    if suffix not in AUDIO_EXTS:
+        suffix = ".wav"
+
     fd, tmp_input = tempfile.mkstemp(suffix=suffix)
     os.close(fd)
     try:
         audio_file.save(tmp_input)
+        for old_ext in AUDIO_EXTS:
+            old_audio = REF_DIR / f"{song_id}_{part}{old_ext}"
+            if old_audio.exists():
+                old_audio.unlink()
+
+        saved_audio = REF_DIR / f"{song_id}_{part}{suffix}"
+        shutil.copy2(tmp_input, saved_audio)
+
         out_path = REF_DIR / f"{song_id}_{part}.json"
         out_data = build_ref_json_from_audio(Path(tmp_input), out_path)
         return jsonify({
