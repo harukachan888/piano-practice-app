@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ぴあの れんしゅう アプリ</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'M PLUS Rounded 1c', sans-serif;
+      background-color: #FFFBEB;
+      padding-bottom: 110px;
+    }
+  </style>
+</head>
+<body class="min-h-screen text-slate-800 p-4 md:p-8">
+  <div class="max-w-xl mx-auto bg-white rounded-3xl shadow-lg p-6 border-4 border-amber-200">
+    <h1 class="text-2xl md:text-3xl font-extrabold text-center text-amber-600 mb-6">🎹 ぴあの れんしゅう ちょう</h1>
+
+    <div class="space-y-4 mb-6">
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">① きょくを えらぶ</label>
+
+        <!-- 巻数で絞り込むボタン -->
+        <div class="flex flex-wrap gap-1.5 items-center mb-2" id="filterVolButtons">
+          <span class="text-xs font-bold text-amber-800">巻数でしぼる：</span>
+          <button type="button" data-filter-vol="ALL" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-500 text-white">すべて</button>
+          <button type="button" data-filter-vol="[Vol.1]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.1</button>
+          <button type="button" data-filter-vol="[Vol.2]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.2</button>
+          <button type="button" data-filter-vol="[Vol.3]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.3</button>
+          <button type="button" data-filter-vol="[Vol.4]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.4</button>
+          <button type="button" data-filter-vol="[Vol.5]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.5</button>
+          <button type="button" data-filter-vol="[Vol.6]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.6</button>
+          <button type="button" data-filter-vol="[Vol.7]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.7</button>
+          <button type="button" data-filter-vol="[Vol.8]" class="filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200">Vol.8</button>
+        </div>
+
+        <select id="songSelect" class="w-full p-3 rounded-2xl border-2 border-amber-300 bg-amber-50 font-bold text-lg"></select>
+      </div>
+
+      <div>
+        <label class="block font-bold text-slate-700 mb-1">② パートを えらぶ</label>
+        <div class="grid grid-cols-3 gap-2" id="partButtons">
+          <button type="button" data-part="right" class="part-btn py-3 rounded-2xl border-2 border-slate-200 font-bold bg-slate-50">✋ みぎて</button>
+          <button type="button" data-part="left" class="part-btn py-3 rounded-2xl border-2 border-slate-200 font-bold bg-slate-50">🤚 ひだりて</button>
+          <button type="button" data-part="both" class="part-btn py-3 rounded-2xl border-2 border-amber-500 font-bold bg-amber-100 text-amber-800">👐 りょうて</button>
+        </div>
+      </div>
+
+      <div>
+        <label for="refDurationInput" class="block font-bold text-slate-700 mb-1">⏱️ おてほんの ながさ（びょう・にんい）</label>
+        <div class="flex items-center gap-2">
+          <input type="number" id="refDurationInput" min="1" max="1200" placeholder="例：98（お手本を選ぶと自動取得もします）"
+                 class="w-full p-2.5 rounded-2xl border-2 border-amber-200 bg-white font-bold text-slate-700" />
+          <span class="font-bold text-slate-600 shrink-0">びょう</span>
+        </div>
+        <p id="refDurationHint" class="text-xs text-slate-500 mt-1">※ お手本ファイルを選ぶと自動で長さを読み取り、保存されます（手入力もOK）</p>
+      </div>
+    </div>
+
+    <details open class="mb-6 bg-sky-50 p-4 rounded-2xl border-2 border-sky-200">
+      <summary class="font-bold text-sky-700 cursor-pointer">🔧 お手本（おんげん）を とうろくする</summary>
+      <p class="text-sm text-slate-600 mt-2 mb-3">選んだ曲・パートのお手本ファイル（.wav / .m4a / .mp3）を登録します。登録した曲は①のリストに追加されます。</p>
+
+      <input type="file" id="refFile" accept="audio/*" class="block w-full text-sm mb-3" />
+
+      <div class="mb-3">
+        <label for="refTitleInput" class="block text-sm font-bold text-sky-900 mb-1">🎵 きょくの タイトル（①に追加されます）</label>
+        <input type="text" id="refTitleInput" placeholder="例：[Vol.3] メヌエットト短調"
+               class="w-full p-2.5 rounded-xl border-2 border-sky-200 bg-white font-bold text-slate-700 mb-2" />
+
+        <div class="flex flex-wrap gap-1.5 items-center">
+          <span class="text-xs font-bold text-sky-800">巻数を先頭につける：</span>
+          <button type="button" data-vol="[Vol.1]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.1</button>
+          <button type="button" data-vol="[Vol.2]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.2</button>
+          <button type="button" data-vol="[Vol.3]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-sky-200 border border-sky-400 text-sky-950 hover:bg-sky-300">Vol.3</button>
+          <button type="button" data-vol="[Vol.4]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.4</button>
+          <button type="button" data-vol="[Vol.5]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.5</button>
+          <button type="button" data-vol="[Vol.6]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.6</button>
+          <button type="button" data-vol="[Vol.7]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.7</button>
+          <button type="button" data-vol="[Vol.8]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.8</button>
+        </div>
+      </div>
+
+      <button id="registerRefBtn" type="button" class="w-full py-2.5 bg-sky-500 hover:bg-sky-600 text-white font-bold rounded-xl shadow">お手本として とうろく</button>
+      <p id="refStatus" class="text-sm font-bold text-sky-800 mt-2"></p>
+    </details>
+
+    <div class="bg-amber-50 p-5 rounded-2xl border-2 border-amber-200 space-y-4">
+      <h2 class="font-extrabold text-lg text-amber-800">③ じぶんの えんそうを さいてん！</h2>
+
+      <div class="flex gap-2">
+        <button id="recStartBtn" type="button" class="flex-1 py-3 bg-rose-500 hover:bg-rose-600 text-white font-bold rounded-2xl shadow">🎤 ろくおん スタート</button>
+        <button id="recStopBtn" type="button" disabled class="flex-1 py-3 bg-slate-300 text-white font-bold rounded-2xl">⏹️ ストップ</button>
+      </div>
+      <p id="recStatus" class="text-center text-sm font-bold text-rose-600"></p>
+
+      <div class="text-center text-xs text-slate-400 font-bold">または ファイルを えらぶ</div>
+
+      <input type="file" id="userFile" accept="audio/*" class="block w-full text-sm bg-white p-2 rounded-xl border border-amber-200" />
+
+      <button id="scoreBtn" type="button" class="w-full py-4 bg-emerald-500 hover:bg-emerald-600 text-white text-xl font-extrabold rounded-2xl shadow-md transition">✨ さいてん する！</button>
+    </div>
+
+    <div id="resultBox" class="hidden mt-6 p-6 rounded-3xl bg-gradient-to-b from-amber-100 to-white border-4 border-amber-300 text-center space-y-4">
+      <div class="text-sm font-bold text-amber-700">けっか はっぴょう！</div>
+      <div class="flex justify-center items-baseline gap-4">
+        <span id="resRank" class="text-6xl font-extrabold text-rose-500">S</span>
+        <span id="resScore" class="text-4xl font-extrabold text-slate-800">95点</span>
+      </div>
+      <div id="resStars" class="text-3xl">★★★</div>
+
+      <div class="grid grid-cols-3 gap-2 text-sm font-bold pt-2">
+        <div class="bg-white p-2 rounded-xl border">おと<br><span id="resPitch" class="text-lg text-indigo-600">45</span>/50</div>
+        <div class="bg-white p-2 rounded-xl border">リズム<br><span id="resRhythm" class="text-lg text-indigo-600">28</span>/30</div>
+        <div class="bg-white p-2 rounded-xl border">さいごまで<br><span id="resComp" class="text-lg text-indigo-600">20</span>/20</div>
+      </div>
+
+      <div class="bg-white p-4 rounded-2xl border-2 border-amber-200 text-left space-y-1">
+        <div class="font-bold text-amber-700">🐻 くま先生より：</div>
+        <ul id="resComments" class="list-disc list-inside text-sm space-y-1 text-slate-700"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- カラオケ風の画面下バー -->
+  <div id="bottomBar" class="hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur border-t-4 border-amber-400 shadow-2xl px-4 py-3">
+    <div class="max-w-xl mx-auto space-y-2">
+      <div class="flex items-center justify-between text-sm font-extrabold">
+        <span id="barStatusText" class="text-rose-600">🔴 えんそう中...</span>
+        <span id="barTimerText" class="text-slate-600">0:00 / --:--</span>
+      </div>
+      <div class="w-full h-4 bg-amber-100 rounded-full overflow-hidden border border-amber-300">
+        <div id="barProgress" class="h-full w-0 bg-gradient-to-r from-amber-400 via-rose-400 to-emerald-400 transition-all duration-300"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_SONGS_KEY = "piano_app_song_catalog_v2";
+    const STORAGE_DURATIONS_KEY = "piano_app_ref_durations_v2";
+    const STORAGE_LAST_VOL_KEY = "piano_app_last_vol_v1";
+
+    const DEFAULT_SONGS = [
+      { id: "sample1", title: "テストきょく（Sample1）", vol: "" },
+      { id: "suzuki2_01", title: "[Vol.2] 1. ユダス・マカベウスの主題による変奏曲", vol: "[Vol.2]" },
+      { id: "suzuki2_02", title: "[Vol.2] 2. ミュゼット", vol: "[Vol.2]" },
+      { id: "suzuki3_01", title: "[Vol.3] 1. ソナチネ Op.36-1", vol: "[Vol.3]" }
+    ];
+
+    let selectedPart = "both";
+    let activeFilterVol = "ALL";
+    let recordedBlob = null;
+    let mediaRecorder = null;
+    let audioChunks = [];
+
+    let timerInterval = null;
+    let elapsedSeconds = 0;
+    let autoScoreTimeout = null;
+
+    function loadJson(key, fallback) {
+      try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
+    function saveJson(key, val) {
+      try {
+        localStorage.setItem(key, JSON.stringify(val));
+      } catch {
+        // 無視
+      }
+    }
+
+    let songCatalog = loadJson(STORAGE_SONGS_KEY, DEFAULT_SONGS);
+    if (!Array.isArray(songCatalog) || songCatalog.length === 0) {
+      songCatalog = DEFAULT_SONGS.slice();
+    }
+
+    const refDurations = loadJson(STORAGE_DURATIONS_KEY, {});
+    let lastSelectedVol = localStorage.getItem(STORAGE_LAST_VOL_KEY) || "[Vol.3]";
+
+    function stripExistingVolPrefix(text) {
+      return text.replace(/^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]\s*/i, "").trim();
+    }
+
+    function extractVolumeTag(filename) {
+      if (!filename) return "";
+      const volMatch = filename.match(/(?:^|[\s_\-\[\(（])vol\.?\s*(\d+)(?=[\s_\-\.\]\)\)）]|$)/i);
+      if (volMatch) return `[Vol.${volMatch[1]}]`;
+      const kanMatch = filename.match(/(?:^|[\s_\-\[\(（])第?\s*(\d+)\s*巻(?=[\s_\-\.\]\)\)）]|$)/);
+      if (kanMatch) return `[第${kanMatch[1]}巻]`;
+      return "";
+    }
+
+    function detectVolFromTitle(title) {
+      const m = title.match(/^(\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\])/i);
+      return m ? m[1] : "";
+    }
+
+    function buildTitleWithVol(baseName, explicitVol = "") {
+      const cleanBase = stripExistingVolPrefix(baseName);
+      const detectedVol = extractVolumeTag(baseName);
+      const volToUse = explicitVol || detectedVol || lastSelectedVol;
+      return volToUse ? `${volToUse} ${cleanBase}` : cleanBase;
+    }
+
+    function makeUniqueSongId(title) {
+      const slug = title
+        .toLowerCase()
+        .replace(/[^a-z0-9ぁ-んァ-ヶ一-龠]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 24) || "song";
+      let candidate = `s_${slug}`;
+      let idx = 2;
+      while (songCatalog.some(s => s.id === candidate)) {
+        candidate = `s_${slug}_${idx}`;
+        idx += 1;
+      }
+      return candidate;
+    }
+
+    function getCurrentKey() {
+      const songId = document.getElementById("songSelect").value || "sample1";
+      return `${songId}_${selectedPart}`;
+    }
+
+    function renderSongSelect(preferredSongId = null) {
+      const select = document.getElementById("songSelect");
+      const currentVal = preferredSongId || select.value;
+
+      const filtered = songCatalog.filter(item => {
+        if (activeFilterVol === "ALL") return true;
+        const itemVol = item.vol || detectVolFromTitle(item.title);
+        return itemVol === activeFilterVol;
+      });
+
+      const listToShow = filtered.length > 0 ? filtered : songCatalog;
+      select.innerHTML = "";
+      listToShow.forEach(item => {
+        const opt = document.createElement("option");
+        opt.value = item.id;
+        opt.textContent = item.title;
+        select.appendChild(opt);
+      });
+
+      if (currentVal && Array.from(select.options).some(o => o.value === currentVal)) {
+        select.value = currentVal;
+      } else if (select.options.length > 0) {
+        select.value = select.options[0].value;
+      }
+    }
+
+    function syncDurationInput() {
+      const val = refDurations[getCurrentKey()];
+      const durationInput = document.getElementById("refDurationInput");
+      durationInput.value = (val && val > 0) ? Math.round(val) : "";
+    }
+
+    function getTargetDurationSec() {
+      const inputVal = parseFloat(document.getElementById("refDurationInput").value);
+      if (!isNaN(inputVal) && inputVal > 0) {
+        refDurations[getCurrentKey()] = inputVal;
+        saveJson(STORAGE_DURATIONS_KEY, refDurations);
+        return inputVal;
+      }
+      const saved = refDurations[getCurrentKey()];
+      return (saved && saved > 0) ? saved : null;
+    }
+
+    function formatTime(sec) {
+      const safeSec = Math.max(0, Math.floor(sec || 0));
+      const m = Math.floor(safeSec / 60);
+      const s = safeSec % 60;
+      return `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    function updateTimerDisplay(currentSec, targetSec) {
+      const el = document.getElementById("barTimerText");
+      if (targetSec && targetSec > 0) {
+        el.textContent = `${formatTime(currentSec)} / ${formatTime(targetSec)}`;
+      } else {
+        el.textContent = `${formatTime(currentSec)} / --:--`;
+      }
+    }
+
+    function setProgressPercent(pct) {
+      const clamped = Math.max(0, Math.min(100, pct));
+      document.getElementById("barProgress").style.width = `${clamped}%`;
+    }
+
+    function showBottomBar(mode) {
+      const bar = document.getElementById("bottomBar");
+      const statusEl = document.getElementById("barStatusText");
+      bar.classList.remove("hidden");
+
+      if (mode === "recording") {
+        statusEl.className = "text-rose-600";
+        statusEl.textContent = "🔴 えんそう中...（おわったら ストップ！）";
+      } else if (mode === "waiting") {
+        statusEl.className = "text-amber-600";
+        statusEl.textContent = "🎵 演奏おわり！もうすぐ けっかが出るよ...";
+      } else if (mode === "scoring") {
+        statusEl.className = "text-indigo-600";
+        statusEl.textContent = "✨ くま先生が さいてん中...";
+      } else if (mode === "done") {
+        statusEl.className = "text-emerald-600";
+        statusEl.textContent = "🎉 けっか はっぴょう！";
+        setProgressPercent(100);
+      }
+    }
+
+    // ①の巻数フィルターボタン
+    document.querySelectorAll(".filter-vol-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeFilterVol = btn.dataset.filterVol;
+        document.querySelectorAll(".filter-vol-btn").forEach(b => {
+          b.className = "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200";
+        });
+        btn.className = "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-500 text-white";
+        renderSongSelect();
+        syncDurationInput();
+      });
+    });
+
+    // お手本登録側の巻数ボタン
+    document.querySelectorAll(".vol-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        lastSelectedVol = btn.dataset.vol;
+        localStorage.setItem(STORAGE_LAST_VOL_KEY, lastSelectedVol);
+
+        document.querySelectorAll(".vol-btn").forEach(b => {
+          b.className = "vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100";
+        });
+        btn.className = "vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-sky-200 border border-sky-400 text-sky-950 hover:bg-sky-300";
+
+        const titleInput = document.getElementById("refTitleInput");
+        const file = document.getElementById("refFile").files[0];
+        const base = titleInput.value.trim()
+          ? titleInput.value.trim()
+          : (file ? file.name.replace(/\.[^/.]+$/, "") : "");
+
+        if (base) {
+          titleInput.value = `${lastSelectedVol} ${stripExistingVolPrefix(base)}`;
+        }
+      });
+    });
+
+    // お手本ファイルを選んだとき：新しい曲名に更新＋長さを自動取得
+    document.getElementById("refFile").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      const hint = document.getElementById("refDurationHint");
+      if (!file) return;
+
+      const baseName = file.name.replace(/\.[^/.]+$/, "").trim();
+      const titleInput = document.getElementById("refTitleInput");
+      titleInput.value = buildTitleWithVol(baseName);
+
+      const audioUrl = URL.createObjectURL(file);
+      const tempAudio = new Audio();
+      tempAudio.preload = "metadata";
+      tempAudio.onloadedmetadata = () => {
+        if (tempAudio.duration && isFinite(tempAudio.duration) && tempAudio.duration > 0) {
+          const sec = Math.round(tempAudio.duration);
+          document.getElementById("refDurationInput").value = sec;
+          hint.textContent = `✅ おてほんの長さ（約${formatTime(sec)} / ${sec}びょう）を読み込みました！`;
+        }
+        URL.revokeObjectURL(audioUrl);
+      };
+      tempAudio.src = audioUrl;
+    });
+
+    document.getElementById("refDurationInput").addEventListener("change", () => {
+      getTargetDurationSec();
+    });
+
+    document.getElementById("songSelect").addEventListener("change", syncDurationInput);
+
+    document.querySelectorAll(".part-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        selectedPart = btn.dataset.part;
+        document.querySelectorAll(".part-btn").forEach(b => {
+          b.className = "part-btn py-3 rounded-2xl border-2 border-slate-200 font-bold bg-slate-50";
+        });
+        btn.className = "part-btn py-3 rounded-2xl border-2 border-amber-500 font-bold bg-amber-100 text-amber-800";
+        syncDurationInput();
+      });
+    });
+
+    // お手本登録：既存の曲を消さずに新しい曲として追加保存
+    document.getElementById("registerRefBtn").addEventListener("click", async () => {
+      const file = document.getElementById("refFile").files[0];
+      const status = document.getElementById("refStatus");
+      const titleInput = document.getElementById("refTitleInput");
+
+      if (!file) { status.textContent = "ファイルを選んでね！"; return; }
+
+      let titleToSave = titleInput.value.trim();
+      if (!titleToSave) {
+        titleToSave = buildTitleWithVol(file.name.replace(/\.[^/.]+$/, ""));
+        titleInput.value = titleToSave;
+      }
+
+      const detectedVol = detectVolFromTitle(titleToSave) || lastSelectedVol;
+      let existing = songCatalog.find(s => s.title === titleToSave);
+      if (!existing) {
+        existing = {
+          id: makeUniqueSongId(titleToSave),
+          title: titleToSave,
+          vol: detectedVol
+        };
+        songCatalog.push(existing);
+        saveJson(STORAGE_SONGS_KEY, songCatalog);
+      }
+
+      // フィルターが別巻になっていたら「すべて」に切り替えて追加した曲を見えるようにする
+      if (activeFilterVol !== "ALL" && activeFilterVol !== detectedVol) {
+        activeFilterVol = "ALL";
+        document.querySelectorAll(".filter-vol-btn").forEach(b => {
+          const isAll = b.dataset.filterVol === "ALL";
+          b.className = isAll
+            ? "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-500 text-white"
+            : "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200";
+        });
+      }
+
+      renderSongSelect(existing.id);
+
+      const inputSec = parseFloat(document.getElementById("refDurationInput").value);
+      if (!isNaN(inputSec) && inputSec > 0) {
+        refDurations[`${existing.id}_${selectedPart}`] = inputSec;
+        saveJson(STORAGE_DURATIONS_KEY, refDurations);
+      }
+      syncDurationInput();
+
+      status.textContent = "とうろく中...";
+      const fd = new FormData();
+      fd.append("audio", file);
+      fd.append("song_id", existing.id);
+      fd.append("part", selectedPart);
+      fd.append("title", titleToSave);
+
+      const res = await fetch("/api/register_ref", { method: "POST", body: fd });
+      const data = await res.json();
+      status.textContent = data.message || data.error;
+    });
+
+    async function runScoring(audioToSend, fileName = "record.webm") {
+      if (!audioToSend) {
+        alert("先にマイクで録音するか、音声ファイルを選んでね！");
+        return;
+      }
+      const btn = document.getElementById("scoreBtn");
+      btn.textContent = "⏳ さいてん中...（すこし待ってね）";
+      btn.disabled = true;
+      showBottomBar("scoring");
+      setProgressPercent(92);
+
+      try {
+        const fd = new FormData();
+        fd.append("audio", audioToSend, fileName);
+        fd.append("song_id", document.getElementById("songSelect").value);
+        fd.append("part", selectedPart);
+
+        const res = await fetch("/api/score", { method: "POST", body: fd });
+        const data = await res.json();
+        if (data.error) {
+          alert(data.error);
+          return;
+        }
+
+        document.getElementById("resultBox").classList.remove("hidden");
+        document.getElementById("resRank").textContent = data.rank;
+        document.getElementById("resScore").textContent = data.total_score + "点";
+        document.getElementById("resStars").textContent = "★".repeat(data.stars) + "☆".repeat(3 - data.stars);
+        document.getElementById("resPitch").textContent = data.scores.pitch_50;
+        document.getElementById("resRhythm").textContent = data.scores.rhythm_30;
+        document.getElementById("resComp").textContent = data.scores.completion_20;
+
+        const ul = document.getElementById("resComments");
+        ul.innerHTML = "";
+        data.comments.forEach(c => {
+          const li = document.createElement("li");
+          li.textContent = c;
+          ul.appendChild(li);
+        });
+
+        showBottomBar("done");
+        document.getElementById("resultBox").scrollIntoView({ behavior: "smooth" });
+      } finally {
+        btn.textContent = "✨ さいてん する！";
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById("recStartBtn").addEventListener("click", async () => {
+      try {
+        clearTimeout(autoScoreTimeout);
+        clearInterval(timerInterval);
+
+        const targetDuration = getTargetDurationSec();
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        audioChunks = [];
+        elapsedSeconds = 0;
+
+        updateTimerDisplay(0, targetDuration);
+        setProgressPercent(2);
+        showBottomBar("recording");
+
+        mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+        mediaRecorder.onstop = () => {
+          clearInterval(timerInterval);
+          stream.getTracks().forEach(track => track.stop());
+
+          recordedBlob = new Blob(audioChunks, { type: "audio/webm" });
+          document.getElementById("recStatus").textContent = "⏳ 演奏おわり！もうすぐ点数が出るよ...";
+          showBottomBar("waiting");
+          setProgressPercent(82);
+
+          autoScoreTimeout = setTimeout(() => {
+            runScoring(recordedBlob, "record.webm");
+          }, 1800);
+        };
+
+        mediaRecorder.start();
+        timerInterval = setInterval(() => {
+          elapsedSeconds += 1;
+          updateTimerDisplay(elapsedSeconds, targetDuration);
+
+          if (targetDuration && targetDuration > 0) {
+            const pct = (elapsedSeconds / targetDuration) * 80;
+            setProgressPercent(Math.min(80, pct));
+          } else {
+            setProgressPercent(Math.min(75, 8 + elapsedSeconds * 2));
+          }
+        }, 1000);
+
+        document.getElementById("recStartBtn").disabled = true;
+        document.getElementById("recStopBtn").disabled = false;
+        document.getElementById("recStopBtn").className = "flex-1 py-3 bg-slate-700 text-white font-bold rounded-2xl shadow";
+        document.getElementById("recStatus").textContent = "🔴 ろくおん中... ピアノをひいてね！";
+      } catch (e) {
+        alert("マイクが使えませんでした。ファイル選択を試してね！");
+      }
+    });
+
+    document.getElementById("recStopBtn").addEventListener("click", () => {
+      if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        mediaRecorder.stop();
+      }
+      document.getElementById("recStartBtn").disabled = false;
+      document.getElementById("recStopBtn").disabled = true;
+      document.getElementById("recStopBtn").className = "flex-1 py-3 bg-slate-300 text-white font-bold rounded-2xl";
+    });
+
+    document.getElementById("scoreBtn").addEventListener("click", async () => {
+      clearTimeout(autoScoreTimeout);
+      const fileInput = document.getElementById("userFile").files[0];
+      const audioToSend = fileInput || recordedBlob;
+      await runScoring(audioToSend, fileInput ? fileInput.name : "record.webm");
+    });
+
+    renderSongSelect();
+    syncDurationInput();
+  </script>
+</body>
+</html>
