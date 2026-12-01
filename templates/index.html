@@ -567,10 +567,8 @@
 
     renderSongSelect();
     syncDurationInput();
-  </script>
-</body>
-</html>
-async function loadServerSongs() {
+
+    async function loadServerSongs() {
       try {
         const res = await fetch("/api/songs");
         if (!res.ok) return;
@@ -601,3 +599,6 @@ async function loadServerSongs() {
     }
 
     loadServerSongs();
+  </script>
+</body>
+</html>
