@@ -110,8 +110,9 @@ def discover_repo_audio_songs():
                 continue
             seen_stems.add(key)
 
-            vol = detect_vol(stem)
-            title = stem if vol else stem
+            vol = detect_vol(stem) or "[Vol.3]"
+            has_prefix = bool(re.match(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]", stem, re.IGNORECASE))
+            title = stem if has_prefix else f"{vol} {stem}"
             songs.append({
                 "id": make_song_id(stem),
                 "title": title,
@@ -236,12 +237,10 @@ def api_score():
 
     ref_path = REF_DIR / f"{song_id}_{part}.json"
     if not ref_path.exists():
-        # パート違いの既存JSONがあれば流用
         alt_json = REF_DIR / f"{song_id}_both.json"
         if alt_json.exists():
             ref_path = alt_json
         else:
-            # リポジトリ内の .mp3 等から自動生成して保存
             src_audio = find_audio_for_song_id(song_id)
             if src_audio is not None:
                 build_ref_json_from_audio(src_audio, ref_path)
