@@ -48,6 +48,26 @@
         </div>
       </div>
 
+      <!-- おてほん再生ボックス（演奏前に速さ・テンポを確認） -->
+      <div class="bg-lime-50 p-4 rounded-2xl border-2 border-lime-300 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-lime-900">🎧 おてほんを きく（速さ・テンポかくにん）</span>
+          <span id="refPlayerDuration" class="text-xs font-bold text-lime-800"></span>
+        </div>
+
+        <!-- 再生速度ボタン -->
+        <div class="flex flex-wrap items-center gap-1.5" id="speedButtons">
+          <span class="text-xs font-bold text-lime-900">はやさ：</span>
+          <button type="button" data-rate="0.5" class="speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-lime-400 text-lime-900 hover:bg-lime-100">🐢 0.5倍</button>
+          <button type="button" data-rate="0.75" class="speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-lime-400 text-lime-900 hover:bg-lime-100">🚶 0.75倍（ゆっくり）</button>
+          <button type="button" data-rate="1.0" class="speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-lime-600 text-white border border-lime-600">🎵 1.0倍（ふつう）</button>
+          <button type="button" data-rate="1.25" class="speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-lime-400 text-lime-900 hover:bg-lime-100">🐇 1.25倍</button>
+        </div>
+
+        <audio id="refAudioPlayer" controls preload="metadata" class="w-full"></audio>
+        <p id="refPlayerStatus" class="text-xs text-lime-800 font-bold"></p>
+      </div>
+
       <div>
         <label for="refDurationInput" class="block font-bold text-slate-700 mb-1">⏱️ おてほんの ながさ（びょう・にんい）</label>
         <div class="flex items-center gap-2">
@@ -151,9 +171,11 @@
 
     let selectedPart = "both";
     let activeFilterVol = "ALL";
+    let currentPlaybackRate = 1.0;
     let recordedBlob = null;
     let mediaRecorder = null;
     let audioChunks = [];
+    let localPreviewObjectUrl = null;
 
     let timerInterval = null;
     let elapsedSeconds = 0;
@@ -229,6 +251,88 @@
       return `${songId}_${selectedPart}`;
     }
 
+    function formatTime(sec) {
+      const safeSec = Math.max(0, Math.floor(sec || 0));
+      const m = Math.floor(safeSec / 60);
+      const s = safeSec % 60;
+      return `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    const refAudioPlayerEl = document.getElementById("refAudioPlayer");
+
+    function applyPlaybackRate(rate) {
+      currentPlaybackRate = rate;
+      refAudioPlayerEl.defaultPlaybackRate = rate;
+      refAudioPlayerEl.playbackRate = rate;
+
+      document.querySelectorAll(".speed-btn").forEach(btn => {
+        const isSelected = parseFloat(btn.dataset.rate) === rate;
+        btn.className = isSelected
+          ? "speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-lime-600 text-white border border-lime-600"
+          : "speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-lime-400 text-lime-900 hover:bg-lime-100";
+      });
+    }
+
+    document.querySelectorAll(".speed-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const rate = parseFloat(btn.dataset.rate) || 1.0;
+        applyPlaybackRate(rate);
+      });
+    });
+
+    refAudioPlayerEl.addEventListener("play", () => {
+      refAudioPlayerEl.playbackRate = currentPlaybackRate;
+    });
+
+    function refreshRefAudioPlayer() {
+      const statusEl = document.getElementById("refPlayerStatus");
+      const durBadge = document.getElementById("refPlayerDuration");
+      const songId = document.getElementById("songSelect").value;
+
+      if (localPreviewObjectUrl) {
+        URL.revokeObjectURL(localPreviewObjectUrl);
+        localPreviewObjectUrl = null;
+      }
+
+      if (!songId) {
+        refAudioPlayerEl.removeAttribute("src");
+        refAudioPlayerEl.load();
+        durBadge.textContent = "";
+        statusEl.textContent = "きょくを えらぶと おてほんを きけます。";
+        return;
+      }
+
+      const url = `/api/ref_audio?song_id=${encodeURIComponent(songId)}&part=${encodeURIComponent(selectedPart)}`;
+      refAudioPlayerEl.src = url;
+      refAudioPlayerEl.defaultPlaybackRate = currentPlaybackRate;
+      refAudioPlayerEl.playbackRate = currentPlaybackRate;
+      refAudioPlayerEl.load();
+      durBadge.textContent = "";
+      statusEl.textContent = "再生ボタンを押して、速さ・テンポを確認してね！";
+    }
+
+    refAudioPlayerEl.addEventListener("loadedmetadata", () => {
+      refAudioPlayerEl.playbackRate = currentPlaybackRate;
+      const d = refAudioPlayerEl.duration;
+      const durBadge = document.getElementById("refPlayerDuration");
+      if (d && isFinite(d) && d > 0) {
+        const sec = Math.round(d);
+        durBadge.textContent = `長さ: ${formatTime(sec)}（${sec}びょう）`;
+        const inputEl = document.getElementById("refDurationInput");
+        if (!inputEl.value && document.getElementById("songSelect").value) {
+          inputEl.value = sec;
+          refDurations[getCurrentKey()] = sec;
+          saveJson(STORAGE_DURATIONS_KEY, refDurations);
+        }
+      }
+    });
+
+    refAudioPlayerEl.addEventListener("error", () => {
+      if (!refAudioPlayerEl.getAttribute("src")) return;
+      document.getElementById("refPlayerDuration").textContent = "";
+      document.getElementById("refPlayerStatus").textContent = "※ この曲のお手本音源はまだ登録されていません（下の「お手本をとうろくする」から追加できます）。";
+    });
+
     function renderSongSelect(preferredSongId = null) {
       const select = document.getElementById("songSelect");
       const currentVal = preferredSongId || select.value;
@@ -245,6 +349,7 @@
         emptyOpt.value = "";
         emptyOpt.textContent = `（${activeFilterVol} のきょくは まだありません）`;
         select.appendChild(emptyOpt);
+        refreshRefAudioPlayer();
         return;
       }
 
@@ -260,6 +365,7 @@
       } else if (select.options.length > 0) {
         select.value = select.options[0].value;
       }
+      refreshRefAudioPlayer();
     }
 
     function syncDurationInput() {
@@ -282,13 +388,6 @@
       }
       const saved = refDurations[getCurrentKey()];
       return (saved && saved > 0) ? saved : null;
-    }
-
-    function formatTime(sec) {
-      const safeSec = Math.max(0, Math.floor(sec || 0));
-      const m = Math.floor(safeSec / 60);
-      const s = safeSec % 60;
-      return `${m}:${String(s).padStart(2, "0")}`;
     }
 
     function updateTimerDisplay(currentSec, targetSec) {
@@ -413,7 +512,7 @@
       });
     });
 
-    // お手本ファイルを選んだとき：新しい曲名に更新＋長さを自動取得
+    // お手本ファイルを選んだとき：新しい曲名に更新＋長さを自動取得＋すぐ試聴できるようにセット
     document.getElementById("refFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       const hint = document.getElementById("refDurationHint");
@@ -424,9 +523,20 @@
       titleInput.value = buildTitleWithVol(baseName);
       hint.textContent = "⏳ おてほんの長さをしらべています...";
 
+      if (localPreviewObjectUrl) {
+        URL.revokeObjectURL(localPreviewObjectUrl);
+      }
+      localPreviewObjectUrl = URL.createObjectURL(file);
+      refAudioPlayerEl.src = localPreviewObjectUrl;
+      refAudioPlayerEl.defaultPlaybackRate = currentPlaybackRate;
+      refAudioPlayerEl.playbackRate = currentPlaybackRate;
+      refAudioPlayerEl.load();
+      document.getElementById("refPlayerStatus").textContent = "選んだお手本ファイルを試聴できます（登録すると保存されます）。";
+
       const sec = await detectAudioDurationSec(file);
       if (sec && sec > 0) {
         document.getElementById("refDurationInput").value = sec;
+        document.getElementById("refPlayerDuration").textContent = `長さ: ${formatTime(sec)}（${sec}びょう）`;
         const songId = document.getElementById("songSelect").value;
         if (songId) {
           refDurations[getCurrentKey()] = sec;
@@ -444,7 +554,10 @@
       }
     });
 
-    document.getElementById("songSelect").addEventListener("change", syncDurationInput);
+    document.getElementById("songSelect").addEventListener("change", () => {
+      syncDurationInput();
+      refreshRefAudioPlayer();
+    });
 
     document.querySelectorAll(".part-btn").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -454,6 +567,7 @@
         });
         btn.className = "part-btn py-3 rounded-2xl border-2 border-amber-500 font-bold bg-amber-100 text-amber-800";
         syncDurationInput();
+        refreshRefAudioPlayer();
       });
     });
 
@@ -512,6 +626,9 @@
       const res = await fetch("/api/register_ref", { method: "POST", body: fd });
       const data = await parseJsonSafely(res);
       status.textContent = data.message || data.error;
+      if (!data.error) {
+        refreshRefAudioPlayer();
+      }
     });
 
     async function runScoring(audioToSend, fileName = "record.webm") {
