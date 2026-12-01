@@ -570,3 +570,34 @@
   </script>
 </body>
 </html>
+async function loadServerSongs() {
+      try {
+        const res = await fetch("/api/songs");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!Array.isArray(data.songs)) return;
+
+        let changed = false;
+        data.songs.forEach(s => {
+          const exists = songCatalog.some(c => c.id === s.id || c.title === s.title);
+          if (!exists) {
+            songCatalog.push({
+              id: s.id,
+              title: s.title,
+              vol: s.vol || detectVolFromTitle(s.title)
+            });
+            changed = true;
+          }
+        });
+
+        if (changed) {
+          saveJson(STORAGE_SONGS_KEY, songCatalog);
+          renderSongSelect();
+          syncDurationInput();
+        }
+      } catch {
+        // 通信エラー時は既存のリストを維持
+      }
+    }
+
+    loadServerSongs();
