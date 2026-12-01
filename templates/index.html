@@ -311,11 +311,13 @@
         statusEl.className = "text-emerald-600";
         statusEl.textContent = "🎉 けっか はっぴょう！";
         setProgressPercent(100);
+      } else if (mode === "error") {
+        statusEl.className = "text-rose-600";
+        statusEl.textContent = "⚠️ さいごまで できなかったよ";
       }
     }
 
     async function detectAudioDurationSec(file) {
-      // 1. まず Audio 要素のメタデータから取得
       const byAudioTag = await new Promise((resolve) => {
         const audioUrl = URL.createObjectURL(file);
         const tempAudio = new Audio();
@@ -335,7 +337,6 @@
       });
       if (byAudioTag) return byAudioTag;
 
-      // 2. ダメなら Web Audio API でデコードして取得
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       if (!AudioCtx) return null;
       const ctx = new AudioCtx();
@@ -350,6 +351,17 @@
         return null;
       } finally {
         ctx.close().catch(() => {});
+      }
+    }
+
+    async function parseJsonSafely(res) {
+      const text = await res.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return {
+          error: `サーバーエラー（HTTP ${res.status}）が起きました。無料プランのメモリ不足や処理タイムアウトの可能性があります。`
+        };
       }
     }
 
@@ -454,7 +466,6 @@
         saveJson(STORAGE_SONGS_KEY, songCatalog);
       }
 
-      // フィルターが別巻になっていたら「すべて」に切り替えて追加した曲を見えるようにする
       if (activeFilterVol !== "ALL" && activeFilterVol !== detectedVol) {
         activeFilterVol = "ALL";
         document.querySelectorAll(".filter-vol-btn").forEach(b => {
@@ -482,7 +493,7 @@
       fd.append("title", titleToSave);
 
       const res = await fetch("/api/register_ref", { method: "POST", body: fd });
-      const data = await res.json();
+      const data = await parseJsonSafely(res);
       status.textContent = data.message || data.error;
     });
 
@@ -504,8 +515,9 @@
         fd.append("part", selectedPart);
 
         const res = await fetch("/api/score", { method: "POST", body: fd });
-        const data = await res.json();
+        const data = await parseJsonSafely(res);
         if (data.error) {
+          showBottomBar("error");
           alert(data.error);
           return;
         }
@@ -528,6 +540,9 @@
 
         showBottomBar("done");
         document.getElementById("resultBox").scrollIntoView({ behavior: "smooth" });
+      } catch (err) {
+        showBottomBar("error");
+        alert("通信エラーが起きました: " + (err && err.message ? err.message : err));
       } finally {
         btn.textContent = "✨ さいてん する！";
         btn.disabled = false;
