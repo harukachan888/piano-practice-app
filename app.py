@@ -1,3 +1,4 @@
+import gc
 import json
 import os
 from pathlib import Path
@@ -16,10 +17,12 @@ REF_DIR = BASE_DIR / "references"
 REF_DIR.mkdir(exist_ok=True)
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
+MAX_ANALYZE_SEC = 90.0
+DEFAULT_HOP_LENGTH = 1024
 
 
 def convert_to_wav_if_needed(input_path: str) -> str:
-    """ffmpegが使える場合、どんな音声形式(.m4a/.webm/.mp3等)でも確実なWAVに変換する"""
+    """ffmpegが使える場合、モノラル・16kHzの軽量WAVに変換する"""
     if shutil.which("ffmpeg") is None:
         return input_path
 
@@ -33,7 +36,9 @@ def convert_to_wav_if_needed(input_path: str) -> str:
         "-ac",
         "1",
         "-ar",
-        "22050",
+        "16000",
+        "-t",
+        str(MAX_ANALYZE_SEC),
         tmp_wav,
     ]
     result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -42,22 +47,39 @@ def convert_to_wav_if_needed(input_path: str) -> str:
     return input_path
 
 
-def extract_features(audio_path: str, hop_length: int = 512):
+def extract_features(audio_path: str, hop_length: int = DEFAULT_HOP_LENGTH):
     converted_path = convert_to_wav_if_needed(audio_path)
     try:
-        y, sr = librosa.load(converted_path, sr=22050, mono=True)
+        y, sr = librosa.load(
+            converted_path,
+            sr=16000,
+            mono=True,
+            duration=MAX_ANALYZE_SEC,
+        )
+        if y.size == 0:
+            raise ValueError("音声データが空でした")
+
         y_trimmed, _ = librosa.effects.trim(y, top_db=30)
-        peak = np.max(np.abs(y_trimmed))
+        if y_trimmed.size == 0:
+            y_trimmed = y
+
+        peak = float(np.max(np.abs(y_trimmed)))
         if peak > 0:
             y_trimmed = y_trimmed / peak
 
-        chroma = librosa.feature.chroma_cqt(
-            y=y_trimmed, sr=sr, hop_length=hop_length
-        )
+        chroma = librosa.feature.chroma_stft(
+            y=y_trimmed, sr=sr, hop_length=hop_length, n_fft=2048
+        ).astype(np.float32)
         norms = np.linalg.norm(chroma, axis=0, keepdims=True) + 1e-8
         chroma_norm = chroma / norms
-        rms = librosa.feature.rms(y=y_trimmed, hop_length=hop_length)[0]
+
+        rms = librosa.feature.rms(
+            y=y_trimmed, hop_length=hop_length, frame_length=2048
+        )[0].astype(np.float32)
         duration_sec = float(librosa.get_duration(y=y_trimmed, sr=sr))
+
+        del y, y_trimmed, chroma
+        gc.collect()
         return chroma_norm, rms, duration_sec, sr
     finally:
         if converted_path != audio_path and os.path.exists(converted_path):
@@ -68,15 +90,17 @@ def build_ref_json_from_audio(audio_path: Path, out_json_path: Path):
     chroma_norm, rms, duration_sec, sr = extract_features(str(audio_path))
     out_data = {
         "sr": sr,
-        "hop_length": 512,
-        "duration_sec": duration_sec,
+        "hop_length": DEFAULT_HOP_LENGTH,
+        "duration_sec": round(duration_sec, 2),
         "num_frames": int(chroma_norm.shape[1]),
-        "chroma": chroma_norm.tolist(),
-        "rms": rms.tolist(),
+        "chroma": np.round(chroma_norm, 4).tolist(),
+        "rms": np.round(rms, 4).tolist(),
     }
     out_json_path.write_text(
         json.dumps(out_data, ensure_ascii=False), encoding="utf-8"
     )
+    del chroma_norm, rms
+    gc.collect()
     return out_data
 
 
@@ -111,7 +135,9 @@ def discover_repo_audio_songs():
             seen_stems.add(key)
 
             vol = detect_vol(stem) or "[Vol.3]"
-            has_prefix = bool(re.match(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]", stem, re.IGNORECASE))
+            has_prefix = bool(
+                re.match(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]", stem, re.IGNORECASE)
+            )
             title = stem if has_prefix else f"{vol} {stem}"
             songs.append({
                 "id": make_song_id(stem),
@@ -136,8 +162,9 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
         ref_data = json.load(f)
 
     ref_chroma = np.array(ref_data["chroma"], dtype=np.float32)
-    ref_duration = float(ref_data["duration_sec"])
-    hop_length = int(ref_data.get("hop_length", 512))
+    ref_duration = max(1.0, float(ref_data["duration_sec"]))
+    hop_length = int(ref_data.get("hop_length", DEFAULT_HOP_LENGTH))
+    del ref_data
 
     user_chroma, user_rms, user_duration, _ = extract_features(
         user_audio_path, hop_length=hop_length
@@ -202,6 +229,9 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
             else "とちゅうまで じょうずに ひけたよ！次は さいごまで ちょうせん！"
         ),
     ]
+
+    del ref_chroma, user_chroma, user_rms, wp, wp_arr
+    gc.collect()
 
     return {
         "total_score": total_score,
