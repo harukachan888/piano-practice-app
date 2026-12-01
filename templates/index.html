@@ -239,9 +239,16 @@
         return itemVol === activeFilterVol;
       });
 
-      const listToShow = filtered.length > 0 ? filtered : songCatalog;
       select.innerHTML = "";
-      listToShow.forEach(item => {
+      if (filtered.length === 0) {
+        const emptyOpt = document.createElement("option");
+        emptyOpt.value = "";
+        emptyOpt.textContent = `（${activeFilterVol} のきょくは まだありません）`;
+        select.appendChild(emptyOpt);
+        return;
+      }
+
+      filtered.forEach(item => {
         const opt = document.createElement("option");
         opt.value = item.id;
         opt.textContent = item.title;
@@ -256,8 +263,13 @@
     }
 
     function syncDurationInput() {
-      const val = refDurations[getCurrentKey()];
+      const songId = document.getElementById("songSelect").value;
       const durationInput = document.getElementById("refDurationInput");
+      if (!songId) {
+        durationInput.value = "";
+        return;
+      }
+      const val = refDurations[getCurrentKey()];
       durationInput.value = (val && val > 0) ? Math.round(val) : "";
     }
 
@@ -415,8 +427,11 @@
       const sec = await detectAudioDurationSec(file);
       if (sec && sec > 0) {
         document.getElementById("refDurationInput").value = sec;
-        refDurations[getCurrentKey()] = sec;
-        saveJson(STORAGE_DURATIONS_KEY, refDurations);
+        const songId = document.getElementById("songSelect").value;
+        if (songId) {
+          refDurations[getCurrentKey()] = sec;
+          saveJson(STORAGE_DURATIONS_KEY, refDurations);
+        }
         hint.textContent = `✅ おてほんの長さ（約${formatTime(sec)} / ${sec}びょう）を読み込みました！`;
       } else {
         hint.textContent = "⚠️ 自動で読み取れなかったので、右のらんに びょうすう を手入力してね（空のままでもOK）";
@@ -424,7 +439,9 @@
     });
 
     document.getElementById("refDurationInput").addEventListener("change", () => {
-      getTargetDurationSec();
+      if (document.getElementById("songSelect").value) {
+        getTargetDurationSec();
+      }
     });
 
     document.getElementById("songSelect").addEventListener("change", syncDurationInput);
@@ -467,10 +484,10 @@
       }
 
       if (activeFilterVol !== "ALL" && activeFilterVol !== detectedVol) {
-        activeFilterVol = "ALL";
+        activeFilterVol = detectedVol || "ALL";
         document.querySelectorAll(".filter-vol-btn").forEach(b => {
-          const isAll = b.dataset.filterVol === "ALL";
-          b.className = isAll
+          const isMatch = b.dataset.filterVol === activeFilterVol;
+          b.className = isMatch
             ? "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-500 text-white"
             : "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200";
         });
@@ -498,6 +515,11 @@
     });
 
     async function runScoring(audioToSend, fileName = "record.webm") {
+      const selectedSongId = document.getElementById("songSelect").value;
+      if (!selectedSongId) {
+        alert("この巻数には まだ きょくが ないよ！「すべて」や「Vol.3」を えらんでね！");
+        return;
+      }
       if (!audioToSend) {
         alert("先にマイクで録音するか、音声ファイルを選んでね！");
         return;
@@ -511,7 +533,7 @@
       try {
         const fd = new FormData();
         fd.append("audio", audioToSend, fileName);
-        fd.append("song_id", document.getElementById("songSelect").value);
+        fd.append("song_id", selectedSongId);
         fd.append("part", selectedPart);
 
         const res = await fetch("/api/score", { method: "POST", body: fd });
@@ -554,7 +576,7 @@
         clearTimeout(autoScoreTimeout);
         clearInterval(timerInterval);
 
-        const targetDuration = getTargetDurationSec();
+        const targetDuration = document.getElementById("songSelect").value ? getTargetDurationSec() : null;
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         mediaRecorder = new MediaRecorder(stream);
         audioChunks = [];
