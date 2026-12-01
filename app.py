@@ -7,8 +7,9 @@ import shutil
 import subprocess
 import tempfile
 from flask import Flask, jsonify, render_template, request
-import librosa
 import numpy as np
+from scipy.io import wavfile
+from scipy.signal import stft
 
 app = Flask(__name__)
 
@@ -17,84 +18,117 @@ REF_DIR = BASE_DIR / "references"
 REF_DIR.mkdir(exist_ok=True)
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
-MAX_ANALYZE_SEC = 90.0
-DEFAULT_HOP_LENGTH = 1024
+MAX_ANALYZE_SEC = 45.0
+TARGET_SR = 11025
+N_FFT = 2048
+HOP_LENGTH = 1024
 
 
-def convert_to_wav_if_needed(input_path: str) -> str:
-    """ffmpegが使える場合、モノラル・16kHzの軽量WAVに変換する"""
-    if shutil.which("ffmpeg") is None:
-        return input_path
-
-    fd, tmp_wav = tempfile.mkstemp(suffix=".wav")
-    os.close(fd)
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        input_path,
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-t",
-        str(MAX_ANALYZE_SEC),
-        tmp_wav,
-    ]
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if result.returncode == 0 and os.path.exists(tmp_wav):
-        return tmp_wav
+def convert_to_mono_wav(input_path: str) -> str:
+    """ffmpegでモノラル11025HzのWAVへ変換する（変換できない場合は元のWAVを試す）"""
+    if shutil.which("ffmpeg") is not None:
+        fd, tmp_wav = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-i",
+            input_path,
+            "-ac",
+            "1",
+            "-ar",
+            str(TARGET_SR),
+            "-t",
+            str(MAX_ANALYZE_SEC),
+            tmp_wav,
+        ]
+        result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if result.returncode == 0 and os.path.exists(tmp_wav):
+            return tmp_wav
     return input_path
 
 
-def extract_features(audio_path: str, hop_length: int = DEFAULT_HOP_LENGTH):
-    converted_path = convert_to_wav_if_needed(audio_path)
+def load_audio_mono(audio_path: str):
+    converted = convert_to_mono_wav(audio_path)
     try:
-        y, sr = librosa.load(
-            converted_path,
-            sr=16000,
-            mono=True,
-            duration=MAX_ANALYZE_SEC,
-        )
-        if y.size == 0:
-            raise ValueError("音声データが空でした")
+        sr, data = wavfile.read(converted)
+        if data.ndim > 1:
+            data = np.mean(data, axis=1)
+        if np.issubdtype(data.dtype, np.integer):
+            max_val = float(np.iinfo(data.dtype).max)
+            y = data.astype(np.float32) / max(1.0, max_val)
+        else:
+            y = data.astype(np.float32)
 
-        y_trimmed, _ = librosa.effects.trim(y, top_db=30)
-        if y_trimmed.size == 0:
-            y_trimmed = y
-
-        peak = float(np.max(np.abs(y_trimmed)))
-        if peak > 0:
-            y_trimmed = y_trimmed / peak
-
-        chroma = librosa.feature.chroma_stft(
-            y=y_trimmed, sr=sr, hop_length=hop_length, n_fft=2048
-        ).astype(np.float32)
-        norms = np.linalg.norm(chroma, axis=0, keepdims=True) + 1e-8
-        chroma_norm = chroma / norms
-
-        rms = librosa.feature.rms(
-            y=y_trimmed, hop_length=hop_length, frame_length=2048
-        )[0].astype(np.float32)
-        duration_sec = float(librosa.get_duration(y=y_trimmed, sr=sr))
-
-        del y, y_trimmed, chroma
-        gc.collect()
-        return chroma_norm, rms, duration_sec, sr
+        max_samples = int(MAX_ANALYZE_SEC * sr)
+        if y.size > max_samples:
+            y = y[:max_samples]
+        return y, int(sr)
     finally:
-        if converted_path != audio_path and os.path.exists(converted_path):
-            os.remove(converted_path)
+        if converted != audio_path and os.path.exists(converted):
+            os.remove(converted)
+
+
+def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray) -> np.ndarray:
+    """STFT振幅スペクトルから12音階（C〜B）のクロマ特徴量を作る"""
+    chroma = np.zeros((12, mag.shape[1]), dtype=np.float32)
+    valid = freqs >= 65.41  # C2以上
+    if not np.any(valid):
+        return chroma
+    f_valid = freqs[valid]
+    m_valid = mag[valid] ** 2
+    # A4 = 440Hz を基準にMIDIノート番号へ変換
+    midi = 69.0 + 12.0 * np.log2(f_valid / 440.0)
+    pitch_class = np.mod(np.round(midi).astype(int), 12)
+    for pc in range(12):
+        mask = pitch_class == pc
+        if np.any(mask):
+            chroma[pc] = np.sum(m_valid[mask], axis=0)
+    norms = np.linalg.norm(chroma, axis=0, keepdims=True) + 1e-8
+    return chroma / norms
+
+
+def extract_features(audio_path: str, hop_length: int = HOP_LENGTH):
+    y, sr = load_audio_mono(audio_path)
+    if y.size == 0:
+        raise ValueError("音声データが空でした")
+
+    # 無音部分を軽くカット
+    abs_y = np.abs(y)
+    peak = float(np.max(abs_y))
+    if peak > 0:
+        y = y / peak
+        abs_y = np.abs(y)
+        active = np.where(abs_y > 0.03)[0]
+        if active.size > 0:
+            start = max(0, int(active[0]) - int(0.2 * sr))
+            end = min(y.size, int(active[-1]) + int(0.2 * sr))
+            if end > start:
+                y = y[start:end]
+
+    duration_sec = float(y.size) / max(1, sr)
+    noverlap = max(0, N_FFT - hop_length)
+    freqs, _, zxx = stft(
+        y, fs=sr, nperseg=N_FFT, noverlap=noverlap, boundary=None
+    )
+    mag = np.abs(zxx).astype(np.float32)
+    chroma_norm = compute_chroma_12(mag, freqs)
+    rms = np.sqrt(np.mean(mag ** 2, axis=0)).astype(np.float32)
+
+    del y, abs_y, zxx, mag
+    gc.collect()
+    return chroma_norm, rms, duration_sec, sr
 
 
 def build_ref_json_from_audio(audio_path: Path, out_json_path: Path):
     chroma_norm, rms, duration_sec, sr = extract_features(str(audio_path))
     out_data = {
         "sr": sr,
-        "hop_length": DEFAULT_HOP_LENGTH,
+        "hop_length": HOP_LENGTH,
         "duration_sec": round(duration_sec, 2),
         "num_frames": int(chroma_norm.shape[1]),
-        "chroma": np.round(chroma_norm, 4).tolist(),
-        "rms": np.round(rms, 4).tolist(),
+        "chroma": np.round(chroma_norm, 3).tolist(),
+        "rms": np.round(rms, 3).tolist(),
     }
     out_json_path.write_text(
         json.dumps(out_data, ensure_ascii=False), encoding="utf-8"
@@ -157,13 +191,44 @@ def find_audio_for_song_id(song_id: str):
     return None
 
 
+def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray, user_rms: np.ndarray):
+    """進行度を揃えてコサイン類似度とリズムのズレを計算する軽量関数"""
+    n_ref = max(1, ref_chroma.shape[1])
+    n_usr = max(1, user_chroma.shape[1])
+    steps = min(max(n_ref, n_usr), 600)
+
+    ref_idx = np.clip(np.round(np.linspace(0, n_ref - 1, steps)).astype(int), 0, n_ref - 1)
+    usr_idx = np.clip(np.round(np.linspace(0, n_usr - 1, steps)).astype(int), 0, n_usr - 1)
+
+    r_sub = ref_chroma[:, ref_idx]
+    u_sub = user_chroma[:, usr_idx]
+    rms_sub = user_rms[np.clip(usr_idx, 0, max(0, len(user_rms) - 1))] if len(user_rms) > 0 else np.ones(steps)
+
+    thresh = float(np.percentile(rms_sub, 20)) if rms_sub.size > 0 else 0.0
+    active = rms_sub > max(1e-5, thresh)
+    dots = np.sum(r_sub * u_sub, axis=0)
+    if np.any(active):
+        avg_sim = float(np.mean(np.clip(dots[active], 0.0, 1.0)))
+    else:
+        avg_sim = float(np.mean(np.clip(dots, 0.0, 1.0)))
+
+    # エネルギーの山（拍・フレーズの強弱）の進行差をリズム安定度の目安にする
+    r_energy = np.linalg.norm(ref_chroma, axis=0)
+    u_energy = np.linalg.norm(user_chroma, axis=0)
+    r_pos = float(np.argmax(r_energy)) / max(1, n_ref - 1) if r_energy.size > 0 else 0.5
+    u_pos = float(np.argmax(u_energy)) / max(1, n_usr - 1) if u_energy.size > 0 else 0.5
+    len_diff = abs(n_ref - n_usr) / max(1, max(n_ref, n_usr))
+    rhythm_err = min(1.0, abs(r_pos - u_pos) * 0.6 + len_diff * 0.4)
+    return avg_sim, rhythm_err
+
+
 def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
     with open(ref_json_path, encoding="utf-8") as f:
         ref_data = json.load(f)
 
     ref_chroma = np.array(ref_data["chroma"], dtype=np.float32)
     ref_duration = max(1.0, float(ref_data["duration_sec"]))
-    hop_length = int(ref_data.get("hop_length", DEFAULT_HOP_LENGTH))
+    hop_length = int(ref_data.get("hop_length", HOP_LENGTH))
     del ref_data
 
     user_chroma, user_rms, user_duration, _ = extract_features(
@@ -173,27 +238,9 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
     completion_ratio = min(1.0, user_duration / max(0.1, ref_duration * 0.80))
     completion_score = round(20 * completion_ratio)
 
-    _, wp = librosa.sequence.dtw(
-        X=ref_chroma, Y=user_chroma, metric="cosine", backtrack=True
-    )
-
-    sims = []
-    rms_threshold = float(np.percentile(user_rms, 20)) if len(user_rms) > 0 else 0.0
-    for r_idx, u_idx in wp:
-        if u_idx < len(user_rms) and user_rms[u_idx] > max(0.01, rms_threshold):
-            r_vec = ref_chroma[:, r_idx]
-            u_vec = user_chroma[:, u_idx]
-            sim = float(np.dot(r_vec, u_vec))
-            sims.append(max(0.0, min(1.0, sim)))
-
-    avg_sim = float(np.mean(sims)) if sims else 0.0
-    pitch_score = max(0, min(50, round(50 * ((avg_sim - 0.50) / (0.85 - 0.50)))))
-
-    wp_arr = np.array(wp)
-    ref_progress = wp_arr[:, 0] / max(1, ref_chroma.shape[1] - 1)
-    user_progress = wp_arr[:, 1] / max(1, user_chroma.shape[1] - 1)
-    warp_std = float(np.std(ref_progress - user_progress))
-    rhythm_score = max(0, min(30, round(30 * (1.0 - warp_std * 3.0))))
+    avg_sim, rhythm_err = simple_alignment_similarity(ref_chroma, user_chroma, user_rms)
+    pitch_score = max(0, min(50, round(50 * ((avg_sim - 0.35) / (0.85 - 0.35)))))
+    rhythm_score = max(0, min(30, round(30 * (1.0 - rhythm_err * 1.5))))
 
     total_score = pitch_score + rhythm_score + completion_score
 
@@ -230,7 +277,7 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
         ),
     ]
 
-    del ref_chroma, user_chroma, user_rms, wp, wp_arr
+    del ref_chroma, user_chroma, user_rms
     gc.collect()
 
     return {
