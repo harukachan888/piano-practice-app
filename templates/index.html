@@ -314,6 +314,45 @@
       }
     }
 
+    async function detectAudioDurationSec(file) {
+      // 1. まず Audio 要素のメタデータから取得
+      const byAudioTag = await new Promise((resolve) => {
+        const audioUrl = URL.createObjectURL(file);
+        const tempAudio = new Audio();
+        tempAudio.preload = "metadata";
+        const cleanup = () => URL.revokeObjectURL(audioUrl);
+
+        tempAudio.onloadedmetadata = () => {
+          const d = tempAudio.duration;
+          cleanup();
+          resolve(d && isFinite(d) && d > 0 ? Math.round(d) : null);
+        };
+        tempAudio.onerror = () => {
+          cleanup();
+          resolve(null);
+        };
+        tempAudio.src = audioUrl;
+      });
+      if (byAudioTag) return byAudioTag;
+
+      // 2. ダメなら Web Audio API でデコードして取得
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return null;
+      const ctx = new AudioCtx();
+      try {
+        const arrBuf = await file.arrayBuffer();
+        const audioBuf = await ctx.decodeAudioData(arrBuf);
+        if (audioBuf && isFinite(audioBuf.duration) && audioBuf.duration > 0) {
+          return Math.round(audioBuf.duration);
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        ctx.close().catch(() => {});
+      }
+    }
+
     // ①の巻数フィルターボタン
     document.querySelectorAll(".filter-vol-btn").forEach(btn => {
       btn.addEventListener("click", () => {
@@ -351,7 +390,7 @@
     });
 
     // お手本ファイルを選んだとき：新しい曲名に更新＋長さを自動取得
-    document.getElementById("refFile").addEventListener("change", (e) => {
+    document.getElementById("refFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       const hint = document.getElementById("refDurationHint");
       if (!file) return;
@@ -359,19 +398,17 @@
       const baseName = file.name.replace(/\.[^/.]+$/, "").trim();
       const titleInput = document.getElementById("refTitleInput");
       titleInput.value = buildTitleWithVol(baseName);
+      hint.textContent = "⏳ おてほんの長さをしらべています...";
 
-      const audioUrl = URL.createObjectURL(file);
-      const tempAudio = new Audio();
-      tempAudio.preload = "metadata";
-      tempAudio.onloadedmetadata = () => {
-        if (tempAudio.duration && isFinite(tempAudio.duration) && tempAudio.duration > 0) {
-          const sec = Math.round(tempAudio.duration);
-          document.getElementById("refDurationInput").value = sec;
-          hint.textContent = `✅ おてほんの長さ（約${formatTime(sec)} / ${sec}びょう）を読み込みました！`;
-        }
-        URL.revokeObjectURL(audioUrl);
-      };
-      tempAudio.src = audioUrl;
+      const sec = await detectAudioDurationSec(file);
+      if (sec && sec > 0) {
+        document.getElementById("refDurationInput").value = sec;
+        refDurations[getCurrentKey()] = sec;
+        saveJson(STORAGE_DURATIONS_KEY, refDurations);
+        hint.textContent = `✅ おてほんの長さ（約${formatTime(sec)} / ${sec}びょう）を読み込みました！`;
+      } else {
+        hint.textContent = "⚠️ 自動で読み取れなかったので、右のらんに びょうすう を手入力してね（空のままでもOK）";
+      }
     });
 
     document.getElementById("refDurationInput").addEventListener("change", () => {
