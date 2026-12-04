@@ -19,14 +19,14 @@ REF_DIR = BASE_DIR / "references"
 REF_DIR.mkdir(exist_ok=True)
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
-MAX_ANALYZE_SEC = 45.0
+MAX_ANALYZE_SEC = 60.0
 TARGET_SR = 11025
 N_FFT = 2048
 HOP_LENGTH = 1024
 
 
 def convert_to_mono_wav(input_path: str) -> str:
-    """ffmpegでモノラル11025HzのWAVへ変換する（変換できない場合は元のWAVを試す）"""
+    """ffmpegでモノラル11025HzのWAVへ変換する"""
     if shutil.which("ffmpeg") is not None:
         fd, tmp_wav = tempfile.mkstemp(suffix=".wav")
         os.close(fd)
@@ -73,11 +73,11 @@ def load_audio_mono(audio_path: str):
 def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray) -> np.ndarray:
     """STFT振幅スペクトルから12音階（C〜B）のクロマ特徴量を作る"""
     chroma = np.zeros((12, mag.shape[1]), dtype=np.float32)
-    valid = freqs >= 65.41  # C2以上
+    valid = (freqs >= 65.41) & (freqs <= 4186.01)  # C2〜C8（ピアノ鍵盤域）
     if not np.any(valid):
         return chroma
     f_valid = freqs[valid]
-    m_valid = mag[valid] ** 2
+    m_valid = np.sqrt(np.maximum(mag[valid], 0.0))  # 強すぎる倍音を抑えて音程成分を拾う
     midi = 69.0 + 12.0 * np.log2(f_valid / 440.0)
     pitch_class = np.mod(np.round(midi).astype(int), 12)
     for pc in range(12):
@@ -95,10 +95,10 @@ def extract_features(audio_path: str, hop_length: int = HOP_LENGTH):
 
     abs_y = np.abs(y)
     peak = float(np.max(abs_y))
-    if peak > 0:
+    if peak > 1e-6:
         y = y / peak
         abs_y = np.abs(y)
-        active = np.where(abs_y > 0.03)[0]
+        active = np.where(abs_y > 0.02)[0]
         if active.size > 0:
             start = max(0, int(active[0]) - int(0.2 * sr))
             end = min(y.size, int(active[-1]) + int(0.2 * sr))
@@ -187,7 +187,6 @@ def find_audio_for_song_id(song_id: str, part: str = "both"):
     if not song_id:
         return None
 
-    # 1. 画面から登録されたお手本ファイル（パート指定 → both → 任意のパート）
     candidates = [
         REF_DIR / f"{song_id}_{part}",
         REF_DIR / f"{song_id}_both",
@@ -203,7 +202,6 @@ def find_audio_for_song_id(song_id: str, part: str = "both"):
             if p.is_file():
                 return p
 
-    # 2. リポジトリ内の音声ファイル（ID完全一致 → 小文字一致）
     songs = discover_repo_audio_songs()
     for s in songs:
         if s["id"] == song_id:
@@ -239,7 +237,7 @@ def guess_audio_mimetype(path: Path) -> str:
 def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray, user_rms: np.ndarray):
     n_ref = max(1, ref_chroma.shape[1])
     n_usr = max(1, user_chroma.shape[1])
-    steps = min(max(n_ref, n_usr), 600)
+    steps = min(max(n_ref, n_usr), 800)
 
     ref_idx = np.clip(np.round(np.linspace(0, n_ref - 1, steps)).astype(int), 0, n_ref - 1)
     usr_idx = np.clip(np.round(np.linspace(0, n_usr - 1, steps)).astype(int), 0, n_usr - 1)
@@ -248,8 +246,9 @@ def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray,
     u_sub = user_chroma[:, usr_idx]
     rms_sub = user_rms[np.clip(usr_idx, 0, max(0, len(user_rms) - 1))] if len(user_rms) > 0 else np.ones(steps)
 
-    thresh = float(np.percentile(rms_sub, 20)) if rms_sub.size > 0 else 0.0
-    active = rms_sub > max(1e-5, thresh)
+    # 音が出ている区間（RMS上位75%）を中心に音程類似度を計算
+    thresh = float(np.percentile(rms_sub, 25)) if rms_sub.size > 0 else 0.0
+    active = rms_sub >= max(1e-6, thresh)
     dots = np.sum(r_sub * u_sub, axis=0)
     if np.any(active):
         avg_sim = float(np.mean(np.clip(dots[active], 0.0, 1.0)))
@@ -282,19 +281,23 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
     completion_score = round(20 * completion_ratio)
 
     avg_sim, rhythm_err = simple_alignment_similarity(ref_chroma, user_chroma, user_rms)
-    pitch_score = max(0, min(50, round(50 * ((avg_sim - 0.35) / (0.85 - 0.35)))))
-    rhythm_score = max(0, min(30, round(30 * (1.0 - rhythm_err * 1.5))))
+    # 0.12〜0.75の範囲で0〜50点にマッピング（0点になりにくく調整）
+    pitch_score = max(0, min(50, round(50 * ((avg_sim - 0.12) / (0.75 - 0.12)))))
+    rhythm_score = max(0, min(30, round(30 * (1.0 - rhythm_err * 1.4))))
 
     total_score = pitch_score + rhythm_score + completion_score
 
+    # 5段階評価（5: 90点以上 / 4: 75〜89点 / 3: 60〜74点 / 2: 40〜59点 / 1: 0〜39点）
     if total_score >= 90:
-        rank, stars = "S", 3
+        rank, stage, stars = "5（さいこう！）", 5, 5
     elif total_score >= 75:
-        rank, stars = "A", 2
+        rank, stage, stars = "4（とてもよい）", 4, 4
     elif total_score >= 60:
-        rank, stars = "B", 1
+        rank, stage, stars = "3（じょうず）", 3, 3
+    elif total_score >= 40:
+        rank, stage, stars = "2（あとすこし）", 2, 2
     else:
-        rank, stars = "C", 0
+        rank, stage, stars = "1（れんしゅう中）", 1, 1
 
     part_label = {"right": "みぎて", "left": "ひだりて", "both": "りょうて"}.get(
         part, "りょうて"
@@ -303,19 +306,19 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
         f"【{part_label}れんしゅう】"
         + (
             "おとが とっても きれいだったよ！"
-            if pitch_score >= 38
+            if pitch_score >= 35
             else "ちがう おとや ゆびづかいを ゆっくり かくにんしてみよう！"
         ),
         (
             "リズムが バッチリ そろっていたね！"
-            if rhythm_score >= 22
+            if rhythm_score >= 20
             else (
                 "とちゅうで 止まったり 速くなったりしないように ひいてみよう！"
             )
         ),
         (
             "さいごまで よく がんばったね！"
-            if completion_score >= 18
+            if completion_score >= 16
             else "とちゅうまで じょうずに ひけたよ！次は さいごまで ちょうせん！"
         ),
     ]
@@ -326,6 +329,7 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
     return {
         "total_score": total_score,
         "rank": rank,
+        "stage": stage,
         "stars": stars,
         "scores": {
             "pitch_50": pitch_score,
