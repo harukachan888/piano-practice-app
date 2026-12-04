@@ -43,6 +43,28 @@
 
         <select id="songSelect" class="w-full p-3 rounded-2xl border-2 border-amber-300 bg-amber-50 font-bold text-lg"></select>
         <p id="songListStatus" class="text-xs text-slate-500 mt-1"></p>
+
+        <!-- 選択中の曲にひもづいた楽譜PDF＆メモ表示 -->
+        <div id="sheetInfoBox" class="mt-2 p-3 rounded-2xl bg-violet-50/90 border-2 border-violet-200 text-xs text-slate-700 space-y-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="font-bold text-violet-900">📄 楽譜・れんしゅうメモ</span>
+            <div class="flex gap-1.5">
+              <a id="openRepoSheetLink" href="#" target="_blank" rel="noopener"
+                 class="hidden px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold shadow-sm">
+                📄 楽譜をべつ画面でひらく
+              </a>
+              <button type="button" id="toggleInlineSheetBtn"
+                      class="hidden px-3 py-1.5 rounded-xl bg-white border border-violet-400 text-violet-900 font-bold hover:bg-violet-100">
+                👀 ここでみる
+              </button>
+            </div>
+          </div>
+          <div id="sheetInfoFile" class="text-slate-600">楽譜ファイル：未登録</div>
+          <div id="sheetInfoMemo" class="text-slate-700 whitespace-pre-line">メモ：まだありません</div>
+          <div id="inlineSheetPreviewWrap" class="hidden pt-2">
+            <iframe id="inlineSheetFrame" src="" class="w-full h-96 rounded-xl border border-violet-300 bg-white"></iframe>
+          </div>
+        </div>
       </div>
 
       <div>
@@ -113,6 +135,23 @@
       <p id="refStatus" class="text-sm font-bold text-sky-800 mt-2"></p>
     </details>
 
+    <!-- 楽譜メモ保存ボックス -->
+    <details class="mb-6 bg-violet-50 p-4 rounded-2xl border-2 border-violet-200">
+      <summary class="font-bold text-violet-800 cursor-pointer">📝 楽譜の れんしゅうメモを かく</summary>
+      <p class="text-xs text-slate-600 mt-2 mb-3">※ 楽譜PDF自体を全端末で開きたい場合は、GitHubリポジトリに音声と同じファイル名（例：<code>勇敢な騎手子どものためのアルバムOp.68よりNo.8.pdf</code>）でアップすると自動で「楽譜をひらく」ボタンが出ます。</p>
+
+      <input type="file" id="sheetFileInput" accept=".pdf,image/*" class="block w-full text-sm mb-3 bg-white p-2 rounded-xl border border-violet-200" />
+
+      <div class="mb-3">
+        <label for="sheetMemoInput" class="block text-xs font-bold text-violet-900 mb-1">📝 楽譜の れんしゅうメモ（調・拍子・気をつけるところなど）</label>
+        <textarea id="sheetMemoInput" rows="2" placeholder="例：6/8拍子・Allegro。sfとスタッカートを意識、指番号に注意"
+                  class="w-full p-2.5 rounded-xl border-2 border-violet-200 bg-white text-sm text-slate-700"></textarea>
+      </div>
+
+      <button id="saveSheetBtn" type="button" class="w-full py-2.5 bg-violet-500 hover:bg-violet-600 text-white font-bold rounded-xl shadow">楽譜メモを ほぞん</button>
+      <p id="sheetStatus" class="text-xs font-bold text-violet-800 mt-2"></p>
+    </details>
+
     <div class="bg-amber-50 p-5 rounded-2xl border-2 border-amber-200 space-y-4">
       <h2 class="font-extrabold text-lg text-amber-800">③ じぶんの えんそうを さいてん！</h2>
 
@@ -168,6 +207,7 @@
     const STORAGE_DELETED_IDS_KEY = "piano_app_deleted_song_ids_v1";
     const STORAGE_DURATIONS_KEY = "piano_app_ref_durations_v2";
     const STORAGE_LAST_VOL_KEY = "piano_app_last_vol_v1";
+    const STORAGE_SHEETS_KEY = "piano_app_sheet_notes_v1";
 
     const DEFAULT_SONGS = [
       { id: "sample1", title: "テストきょく（Sample1）", vol: "" },
@@ -189,6 +229,7 @@
     let elapsedSeconds = 0;
     let autoScoreTimeout = null;
     let localPreviewObjectUrl = null;
+    let serverSheetsList = [];
 
     function loadJson(key, fallback) {
       try {
@@ -215,6 +256,7 @@
     songCatalog = songCatalog.filter(s => !deletedSongIds.has(s.id));
 
     const refDurations = loadJson(STORAGE_DURATIONS_KEY, {});
+    const sheetNotes = loadJson(STORAGE_SHEETS_KEY, {});
     let lastSelectedVol = localStorage.getItem(STORAGE_LAST_VOL_KEY) || "[Vol.3]";
 
     function stripExistingVolPrefix(text) {
@@ -268,6 +310,114 @@
       const s = safeSec % 60;
       return `${m}:${String(s).padStart(2, "0")}`;
     }
+
+    function findServerSheetForSong(song) {
+      if (!song) return null;
+      if (song.sheet_file) return song.sheet_file;
+      const cleanTitle = stripExistingVolPrefix(song.title || "").toLowerCase();
+      const matched = serverSheetsList.find(
+        sh => sh.song_id === song.id || (cleanTitle && sh.clean_stem.toLowerCase() === cleanTitle)
+      );
+      return matched ? matched.filename : null;
+    }
+
+    function refreshSheetInfoBox() {
+      const songId = document.getElementById("songSelect").value;
+      const fileEl = document.getElementById("sheetInfoFile");
+      const memoEl = document.getElementById("sheetInfoMemo");
+      const inputEl = document.getElementById("sheetMemoInput");
+      const openLink = document.getElementById("openRepoSheetLink");
+      const toggleBtn = document.getElementById("toggleInlineSheetBtn");
+      const previewWrap = document.getElementById("inlineSheetPreviewWrap");
+      const previewFrame = document.getElementById("inlineSheetFrame");
+
+      previewWrap.classList.add("hidden");
+      previewFrame.src = "";
+
+      const currentSong = songCatalog.find(s => s.id === songId);
+      const serverSheetName = findServerSheetForSong(currentSong);
+      const localInfo = songId ? sheetNotes[songId] : null;
+
+      if (serverSheetName && currentSong) {
+        const sheetUrl = `/api/sheet_file?song_id=${encodeURIComponent(currentSong.id)}&title=${encodeURIComponent(currentSong.title)}`;
+        openLink.href = sheetUrl;
+        openLink.classList.remove("hidden");
+        toggleBtn.classList.remove("hidden");
+        toggleBtn.dataset.sheetUrl = sheetUrl;
+      } else {
+        openLink.classList.add("hidden");
+        toggleBtn.classList.add("hidden");
+        delete toggleBtn.dataset.sheetUrl;
+      }
+
+      const displayFileName = serverSheetName || (localInfo && localInfo.fileName) || "未登録";
+      fileEl.textContent = `楽譜ファイル：${displayFileName}`;
+
+      if (localInfo && localInfo.memo) {
+        memoEl.textContent = `メモ：${localInfo.memo}`;
+        inputEl.value = localInfo.memo;
+      } else {
+        memoEl.textContent = "メモ：まだありません";
+        if (!document.getElementById("sheetFileInput").files[0]) {
+          inputEl.value = "";
+        }
+      }
+    }
+
+    document.getElementById("toggleInlineSheetBtn").addEventListener("click", () => {
+      const toggleBtn = document.getElementById("toggleInlineSheetBtn");
+      const previewWrap = document.getElementById("inlineSheetPreviewWrap");
+      const previewFrame = document.getElementById("inlineSheetFrame");
+      const url = toggleBtn.dataset.sheetUrl;
+      if (!url) return;
+
+      if (previewWrap.classList.contains("hidden")) {
+        previewFrame.src = url;
+        previewWrap.classList.remove("hidden");
+        toggleBtn.textContent = "🙈 とじる";
+      } else {
+        previewWrap.classList.add("hidden");
+        previewFrame.src = "";
+        toggleBtn.textContent = "👀 ここでみる";
+      }
+    });
+
+    document.getElementById("sheetFileInput").addEventListener("change", (e) => {
+      const f = e.target.files[0];
+      const statusEl = document.getElementById("sheetStatus");
+      if (!f) return;
+      statusEl.textContent = `「${f.name}」を選択中（「楽譜メモを ほぞん」でブラウザに保存できます）`;
+    });
+
+    document.getElementById("saveSheetBtn").addEventListener("click", () => {
+      const songId = document.getElementById("songSelect").value;
+      const statusEl = document.getElementById("sheetStatus");
+      const fileInput = document.getElementById("sheetFileInput");
+      const memoText = document.getElementById("sheetMemoInput").value.trim();
+
+      if (!songId) {
+        statusEl.textContent = "先に①で曲を選んでね！";
+        return;
+      }
+
+      const selectedFile = fileInput.files[0];
+      const prev = sheetNotes[songId] || {};
+      const fileNameToSave = selectedFile ? selectedFile.name : (prev.fileName || "");
+
+      if (!fileNameToSave && !memoText) {
+        statusEl.textContent = "楽譜ファイルを選ぶか、練習メモを入力してね！";
+        return;
+      }
+
+      sheetNotes[songId] = {
+        fileName: fileNameToSave,
+        memo: memoText,
+        updatedAt: new Date().toISOString()
+      };
+      saveJson(STORAGE_SHEETS_KEY, sheetNotes);
+      refreshSheetInfoBox();
+      statusEl.textContent = "✅ 選択中の曲に楽譜メモを保存しました！";
+    });
 
     const refAudioPlayerEl = document.getElementById("refAudioPlayer");
 
@@ -364,6 +514,7 @@
           : `（${activeFilterVol} のきょくは まだありません）`;
         select.appendChild(emptyOpt);
         refreshRefAudioPlayer();
+        refreshSheetInfoBox();
         return;
       }
 
@@ -380,6 +531,7 @@
         select.value = select.options[0].value;
       }
       refreshRefAudioPlayer();
+      refreshSheetInfoBox();
     }
 
     document.getElementById("deleteSongBtn").addEventListener("click", () => {
@@ -630,6 +782,7 @@
     document.getElementById("songSelect").addEventListener("change", () => {
       syncDurationInput();
       refreshRefAudioPlayer();
+      refreshSheetInfoBox();
     });
 
     document.querySelectorAll(".part-btn").forEach(btn => {
@@ -822,7 +975,6 @@
     });
 
     document.getElementById("recStopBtn").addEventListener("click", () => {
-      // ストップを押した瞬間にまずタイマーを確実に止める
       stopRecordingTimerOnly();
 
       document.getElementById("recStartBtn").disabled = false;
@@ -833,7 +985,6 @@
       try {
         if (mediaRecorder && mediaRecorder.state !== "inactive") {
           mediaRecorder.stop();
-          // 万一 onstop が発火しないブラウザでも 600ms 後に必ず完了処理へ進める
           setTimeout(() => {
             if (activeMicStream) {
               finalizeRecordingAndScheduleScore();
@@ -863,18 +1014,25 @@
         const res = await fetch("/api/songs");
         if (!res.ok) return;
         const data = await res.json();
+        if (Array.isArray(data.sheets)) {
+          serverSheetsList = data.sheets;
+        }
         if (!Array.isArray(data.songs)) return;
 
         let changed = false;
         data.songs.forEach(s => {
           if (deletedSongIds.has(s.id)) return;
-          const exists = songCatalog.some(c => c.id === s.id || c.title === s.title);
-          if (!exists) {
+          const idx = songCatalog.findIndex(c => c.id === s.id || c.title === s.title);
+          if (idx === -1) {
             songCatalog.push({
               id: s.id,
               title: s.title,
-              vol: s.vol || detectVolFromTitle(s.title)
+              vol: s.vol || detectVolFromTitle(s.title),
+              sheet_file: s.sheet_file || ""
             });
+            changed = true;
+          } else if (s.sheet_file && songCatalog[idx].sheet_file !== s.sheet_file) {
+            songCatalog[idx].sheet_file = s.sheet_file;
             changed = true;
           }
         });
@@ -883,6 +1041,8 @@
           saveJson(STORAGE_SONGS_KEY, songCatalog);
           renderSongSelect();
           syncDurationInput();
+        } else {
+          refreshSheetInfoBox();
         }
       } catch {
         // 通信エラー時は既存のリストを維持
