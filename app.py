@@ -16,9 +16,12 @@ app = Flask(__name__)
 
 BASE_DIR = Path(__file__).resolve().parent
 REF_DIR = BASE_DIR / "references"
+SHEETS_DIR = BASE_DIR / "sheets"
 REF_DIR.mkdir(exist_ok=True)
+SHEETS_DIR.mkdir(exist_ok=True)
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
+SHEET_EXTS = {".pdf", ".png", ".jpg", ".jpeg"}
 MAX_ANALYZE_SEC = 60.0
 TARGET_SR = 11025
 N_FFT = 2048
@@ -143,8 +146,53 @@ def make_song_id(stem: str) -> str:
 
 
 def detect_vol(text: str) -> str:
-    m = re.search(r"(\[(?:Vol\.?\s*\d+\vert{}第?\s*\d+\s*巻)\])", text, re.IGNORECASE)
+    m = re.search(r"(\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\])", text, re.IGNORECASE)
     return m.group(1) if m else ""
+
+
+def strip_vol_prefix(text: str) -> str:
+    return re.sub(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]\s*", "", text, flags=re.IGNORECASE).strip()
+
+
+def discover_repo_sheets():
+    """リポジトリ直下および sheets/ / references/ 内の楽譜ファイル（PDF/画像）を探す"""
+    search_dirs = [SHEETS_DIR, BASE_DIR, REF_DIR]
+    sheets = []
+    seen = set()
+    for folder in search_dirs:
+        if not folder.exists():
+            continue
+        for p in sorted(folder.iterdir(), key=lambda x: x.name.lower()):
+            if not p.is_file() or p.suffix.lower() not in SHEET_EXTS:
+                continue
+            rel = str(p.relative_to(BASE_DIR))
+            if rel in seen:
+                continue
+            seen.add(rel)
+            stem = p.stem.strip()
+            sheets.append({
+                "stem": stem,
+                "clean_stem": strip_vol_prefix(stem),
+                "song_id": make_song_id(stem),
+                "filename": p.name,
+                "path": p,
+            })
+    return sheets
+
+
+def match_sheet_for_song(song_id: str, stem: str = ""):
+    sheets = discover_repo_sheets()
+    if not sheets:
+        return None
+    for s in sheets:
+        if s["song_id"] == song_id:
+            return s
+    clean_target = strip_vol_prefix(stem).lower()
+    if clean_target:
+        for s in sheets:
+            if s["clean_stem"].lower() == clean_target:
+                return s
+    return None
 
 
 def discover_repo_audio_songs():
@@ -171,14 +219,18 @@ def discover_repo_audio_songs():
 
             vol = detect_vol(stem) or "[Vol.3]"
             has_prefix = bool(
-                re.match(r"^\[(?:Vol\.?\s*\d+\vert{}第?\s*\d+\s*巻)\]", stem, re.IGNORECASE)
+                re.match(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]", stem, re.IGNORECASE)
             )
             title = stem if has_prefix else f"{vol} {stem}"
+            song_id = make_song_id(stem)
+            matched_sheet = match_sheet_for_song(song_id, stem)
+
             songs.append({
-                "id": make_song_id(stem),
+                "id": song_id,
                 "title": title,
                 "vol": vol,
                 "audio_file": str(p.relative_to(BASE_DIR)),
+                "sheet_file": matched_sheet["filename"] if matched_sheet else "",
             })
     return songs
 
@@ -344,7 +396,33 @@ def index():
 
 @app.route("/api/songs", methods=["GET"])
 def api_songs():
-    return jsonify({"songs": discover_repo_audio_songs()})
+    return jsonify({
+        "songs": discover_repo_audio_songs(),
+        "sheets": [
+            {
+                "song_id": s["song_id"],
+                "filename": s["filename"],
+                "clean_stem": s["clean_stem"],
+            }
+            for s in discover_repo_sheets()
+        ],
+    })
+
+
+@app.route("/api/sheet_file", methods=["GET"])
+def api_sheet_file():
+    """リポジトリ内の楽譜PDF/画像をブラウザ表示用に返す"""
+    song_id = request.args.get("song_id", "")
+    title = request.args.get("title", "")
+    matched = match_sheet_for_song(song_id, title)
+    if not matched or not matched["path"].exists():
+        return jsonify({"error": "楽譜ファイルが見つかりません"}), 404
+    guessed, _ = mimetypes.guess_type(str(matched["path"]))
+    return send_file(
+        matched["path"],
+        mimetype=guessed or "application/pdf",
+        as_attachment=False,
+    )
 
 
 @app.route("/api/ref_audio", methods=["GET"])
