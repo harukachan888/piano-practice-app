@@ -73,11 +73,11 @@ def load_audio_mono(audio_path: str):
 def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray) -> np.ndarray:
     """STFT振幅スペクトルから12音階（C〜B）のクロマ特徴量を作る"""
     chroma = np.zeros((12, mag.shape[1]), dtype=np.float32)
-    valid = (freqs >= 65.41) & (freqs <= 4186.01)  # C2〜C8（ピアノ鍵盤域）
+    valid = (freqs >= 65.41) & (freqs <= 4186.01)
     if not np.any(valid):
         return chroma
     f_valid = freqs[valid]
-    m_valid = np.sqrt(np.maximum(mag[valid], 0.0))  # 強すぎる倍音を抑えて音程成分を拾う
+    m_valid = np.sqrt(np.maximum(mag[valid], 0.0))
     midi = 69.0 + 12.0 * np.log2(f_valid / 440.0)
     pitch_class = np.mod(np.round(midi).astype(int), 12)
     for pc in range(12):
@@ -143,7 +143,7 @@ def make_song_id(stem: str) -> str:
 
 
 def detect_vol(text: str) -> str:
-    m = re.search(r"(\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\])", text, re.IGNORECASE)
+    m = re.search(r"(\[(?:Vol\.?\s*\d+\vert{}第?\s*\d+\s*巻)\])", text, re.IGNORECASE)
     return m.group(1) if m else ""
 
 
@@ -171,7 +171,7 @@ def discover_repo_audio_songs():
 
             vol = detect_vol(stem) or "[Vol.3]"
             has_prefix = bool(
-                re.match(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]", stem, re.IGNORECASE)
+                re.match(r"^\[(?:Vol\.?\s*\d+\vert{}第?\s*\d+\s*巻)\]", stem, re.IGNORECASE)
             )
             title = stem if has_prefix else f"{vol} {stem}"
             songs.append({
@@ -246,7 +246,6 @@ def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray,
     u_sub = user_chroma[:, usr_idx]
     rms_sub = user_rms[np.clip(usr_idx, 0, max(0, len(user_rms) - 1))] if len(user_rms) > 0 else np.ones(steps)
 
-    # 音が出ている区間（RMS上位75%）を中心に音程類似度を計算
     thresh = float(np.percentile(rms_sub, 25)) if rms_sub.size > 0 else 0.0
     active = rms_sub >= max(1e-6, thresh)
     dots = np.sum(r_sub * u_sub, axis=0)
@@ -281,23 +280,22 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
     completion_score = round(20 * completion_ratio)
 
     avg_sim, rhythm_err = simple_alignment_similarity(ref_chroma, user_chroma, user_rms)
-    # 0.12〜0.75の範囲で0〜50点にマッピング（0点になりにくく調整）
     pitch_score = max(0, min(50, round(50 * ((avg_sim - 0.12) / (0.75 - 0.12)))))
     rhythm_score = max(0, min(30, round(30 * (1.0 - rhythm_err * 1.4))))
 
     total_score = pitch_score + rhythm_score + completion_score
 
-    # 5段階評価（5: 90点以上 / 4: 75〜89点 / 3: 60〜74点 / 2: 40〜59点 / 1: 0〜39点）
-    if total_score >= 90:
-        rank, stage, stars = "5（さいこう！）", 5, 5
-    elif total_score >= 75:
-        rank, stage, stars = "4（とてもよい）", 4, 4
-    elif total_score >= 60:
-        rank, stage, stars = "3（じょうず）", 3, 3
-    elif total_score >= 40:
-        rank, stage, stars = "2（あとすこし）", 2, 2
+    # SS〜C の5段階評価
+    if total_score >= 95:
+        rank, stars = "SS", 5
+    elif total_score >= 85:
+        rank, stars = "S", 4
+    elif total_score >= 70:
+        rank, stars = "A", 3
+    elif total_score >= 50:
+        rank, stars = "B", 2
     else:
-        rank, stage, stars = "1（れんしゅう中）", 1, 1
+        rank, stars = "C", 1
 
     part_label = {"right": "みぎて", "left": "ひだりて", "both": "りょうて"}.get(
         part, "りょうて"
@@ -329,7 +327,6 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
     return {
         "total_score": total_score,
         "rank": rank,
-        "stage": stage,
         "stars": stars,
         "scores": {
             "pitch_50": pitch_score,
