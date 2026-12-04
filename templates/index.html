@@ -20,7 +20,12 @@
 
     <div class="space-y-4 mb-6">
       <div>
-        <label class="block font-bold text-slate-700 mb-1">① きょくを えらぶ</label>
+        <div class="flex items-center justify-between gap-2 mb-1">
+          <label class="block font-bold text-slate-700">① きょくを えらぶ</label>
+          <button type="button" id="deleteSongBtn" class="px-2.5 py-1 text-xs font-bold rounded-lg bg-rose-50 border border-rose-300 text-rose-700 hover:bg-rose-100">
+            🗑️ えらんだ曲をリストから消す
+          </button>
+        </div>
 
         <!-- 巻数で絞り込むボタン -->
         <div class="flex flex-wrap gap-1.5 items-center mb-2" id="filterVolButtons">
@@ -37,6 +42,7 @@
         </div>
 
         <select id="songSelect" class="w-full p-3 rounded-2xl border-2 border-amber-300 bg-amber-50 font-bold text-lg"></select>
+        <p id="songListStatus" class="text-xs text-slate-500 mt-1"></p>
       </div>
 
       <div>
@@ -124,12 +130,12 @@
     </div>
 
     <div id="resultBox" class="hidden mt-6 p-6 rounded-3xl bg-gradient-to-b from-amber-100 to-white border-4 border-amber-300 text-center space-y-4">
-      <div class="text-sm font-bold text-amber-700">けっか はっぴょう！</div>
-      <div class="flex justify-center items-baseline gap-4">
-        <span id="resRank" class="text-6xl font-extrabold text-rose-500">S</span>
-        <span id="resScore" class="text-4xl font-extrabold text-slate-800">95点</span>
+      <div class="text-sm font-bold text-amber-700">けっか はっぴょう（5だんかい）！</div>
+      <div class="flex flex-col items-center gap-1">
+        <span id="resRank" class="text-4xl md:text-5xl font-extrabold text-rose-500">5（さいこう！）</span>
+        <span id="resScore" class="text-3xl font-extrabold text-slate-800">95点</span>
       </div>
-      <div id="resStars" class="text-3xl">★★★</div>
+      <div id="resStars" class="text-3xl tracking-wider">★★★★★</div>
 
       <div class="grid grid-cols-3 gap-2 text-sm font-bold pt-2">
         <div class="bg-white p-2 rounded-xl border">おと<br><span id="resPitch" class="text-lg text-indigo-600">45</span>/50</div>
@@ -159,6 +165,7 @@
 
   <script>
     const STORAGE_SONGS_KEY = "piano_app_song_catalog_v2";
+    const STORAGE_DELETED_IDS_KEY = "piano_app_deleted_song_ids_v1";
     const STORAGE_DURATIONS_KEY = "piano_app_ref_durations_v2";
     const STORAGE_LAST_VOL_KEY = "piano_app_last_vol_v1";
 
@@ -198,10 +205,12 @@
       }
     }
 
+    let deletedSongIds = new Set(loadJson(STORAGE_DELETED_IDS_KEY, []));
     let songCatalog = loadJson(STORAGE_SONGS_KEY, DEFAULT_SONGS);
     if (!Array.isArray(songCatalog) || songCatalog.length === 0) {
       songCatalog = DEFAULT_SONGS.slice();
     }
+    songCatalog = songCatalog.filter(s => !deletedSongIds.has(s.id));
 
     const refDurations = loadJson(STORAGE_DURATIONS_KEY, {});
     let lastSelectedVol = localStorage.getItem(STORAGE_LAST_VOL_KEY) || "[Vol.3]";
@@ -338,6 +347,7 @@
       const currentVal = preferredSongId || select.value;
 
       const filtered = songCatalog.filter(item => {
+        if (deletedSongIds.has(item.id)) return false;
         if (activeFilterVol === "ALL") return true;
         const itemVol = item.vol || detectVolFromTitle(item.title);
         return itemVol === activeFilterVol;
@@ -347,7 +357,9 @@
       if (filtered.length === 0) {
         const emptyOpt = document.createElement("option");
         emptyOpt.value = "";
-        emptyOpt.textContent = `（${activeFilterVol} のきょくは まだありません）`;
+        emptyOpt.textContent = activeFilterVol === "ALL"
+          ? "（きょくが ありません。お手本を とうろくしてね）"
+          : `（${activeFilterVol} のきょくは まだありません）`;
         select.appendChild(emptyOpt);
         refreshRefAudioPlayer();
         return;
@@ -367,6 +379,28 @@
       }
       refreshRefAudioPlayer();
     }
+
+    document.getElementById("deleteSongBtn").addEventListener("click", () => {
+      const select = document.getElementById("songSelect");
+      const songId = select.value;
+      const statusEl = document.getElementById("songListStatus");
+      if (!songId) {
+        statusEl.textContent = "消せる曲が 選ばれていません。";
+        return;
+      }
+      const target = songCatalog.find(s => s.id === songId);
+      const label = target ? target.title : songId;
+      if (!confirm(`「${label}」をリストから消しますか？`)) {
+        return;
+      }
+      deletedSongIds.add(songId);
+      saveJson(STORAGE_DELETED_IDS_KEY, Array.from(deletedSongIds));
+      songCatalog = songCatalog.filter(s => s.id !== songId);
+      saveJson(STORAGE_SONGS_KEY, songCatalog);
+      renderSongSelect();
+      syncDurationInput();
+      statusEl.textContent = `「${label}」をリストから消しました。`;
+    });
 
     function syncDurationInput() {
       const songId = document.getElementById("songSelect").value;
@@ -664,7 +698,8 @@
         document.getElementById("resultBox").classList.remove("hidden");
         document.getElementById("resRank").textContent = data.rank;
         document.getElementById("resScore").textContent = data.total_score + "点";
-        document.getElementById("resStars").textContent = "★".repeat(data.stars) + "☆".repeat(3 - data.stars);
+        const starCount = Math.max(1, Math.min(5, Number(data.stars || 1)));
+        document.getElementById("resStars").textContent = "★".repeat(starCount) + "☆".repeat(5 - starCount);
         document.getElementById("resPitch").textContent = data.scores.pitch_50;
         document.getElementById("resRhythm").textContent = data.scores.rhythm_30;
         document.getElementById("resComp").textContent = data.scores.completion_20;
@@ -768,6 +803,7 @@
 
         let changed = false;
         data.songs.forEach(s => {
+          if (deletedSongIds.has(s.id)) return;
           const exists = songCatalog.some(c => c.id === s.id || c.title === s.title);
           if (!exists) {
             songCatalog.push({
