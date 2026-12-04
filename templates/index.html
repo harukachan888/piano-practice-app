@@ -130,10 +130,10 @@
     </div>
 
     <div id="resultBox" class="hidden mt-6 p-6 rounded-3xl bg-gradient-to-b from-amber-100 to-white border-4 border-amber-300 text-center space-y-4">
-      <div class="text-sm font-bold text-amber-700">けっか はっぴょう（5だんかい）！</div>
-      <div class="flex flex-col items-center gap-1">
-        <span id="resRank" class="text-4xl md:text-5xl font-extrabold text-rose-500">5（さいこう！）</span>
-        <span id="resScore" class="text-3xl font-extrabold text-slate-800">95点</span>
+      <div class="text-sm font-bold text-amber-700">けっか はっぴょう（SS〜C 5だんかい）！</div>
+      <div class="flex justify-center items-baseline gap-4">
+        <span id="resRank" class="text-6xl font-extrabold text-rose-500">SS</span>
+        <span id="resScore" class="text-4xl font-extrabold text-slate-800">97点</span>
       </div>
       <div id="resStars" class="text-3xl tracking-wider">★★★★★</div>
 
@@ -181,12 +181,14 @@
     let currentPlaybackRate = 1.0;
     let recordedBlob = null;
     let mediaRecorder = null;
+    let activeMicStream = null;
     let audioChunks = [];
-    let localPreviewObjectUrl = null;
+    let isRecordingActive = false;
 
     let timerInterval = null;
     let elapsedSeconds = 0;
     let autoScoreTimeout = null;
+    let localPreviewObjectUrl = null;
 
     function loadJson(key, fallback) {
       try {
@@ -462,6 +464,43 @@
       }
     }
 
+    function stopRecordingTimerOnly() {
+      isRecordingActive = false;
+      if (timerInterval !== null) {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }
+
+    function releaseMicStream() {
+      if (activeMicStream) {
+        try {
+          activeMicStream.getTracks().forEach(track => track.stop());
+        } catch {
+          // 無視
+        }
+        activeMicStream = null;
+      }
+    }
+
+    function finalizeRecordingAndScheduleScore() {
+      stopRecordingTimerOnly();
+      releaseMicStream();
+
+      const mime = (mediaRecorder && mediaRecorder.mimeType) ? mediaRecorder.mimeType : "audio/webm";
+      const ext = mime.includes("mp4") ? "m4a" : (mime.includes("ogg") ? "ogg" : "webm");
+      recordedBlob = new Blob(audioChunks, { type: mime });
+
+      document.getElementById("recStatus").textContent = "⏳ 演奏おわり！もうすぐ点数が出るよ...";
+      showBottomBar("waiting");
+      setProgressPercent(82);
+
+      clearTimeout(autoScoreTimeout);
+      autoScoreTimeout = setTimeout(() => {
+        runScoring(recordedBlob, `record.${ext}`);
+      }, 1200);
+    }
+
     async function detectAudioDurationSec(file) {
       const byAudioTag = await new Promise((resolve) => {
         const audioUrl = URL.createObjectURL(file);
@@ -546,7 +585,7 @@
       });
     });
 
-    // お手本ファイルを選んだとき：新しい曲名に更新＋長さを自動取得＋すぐ試聴できるようにセット
+    // お手本ファイルを選んだとき
     document.getElementById("refFile").addEventListener("change", async (e) => {
       const file = e.target.files[0];
       const hint = document.getElementById("refDurationHint");
@@ -605,7 +644,7 @@
       });
     });
 
-    // お手本登録：既存の曲を消さずに新しい曲として追加保存
+    // お手本登録
     document.getElementById("registerRefBtn").addEventListener("click", async () => {
       const file = document.getElementById("refFile").files[0];
       const status = document.getElementById("refStatus");
@@ -726,35 +765,40 @@
     document.getElementById("recStartBtn").addEventListener("click", async () => {
       try {
         clearTimeout(autoScoreTimeout);
-        clearInterval(timerInterval);
+        stopRecordingTimerOnly();
+        releaseMicStream();
 
         const targetDuration = document.getElementById("songSelect").value ? getTargetDurationSec() : null;
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        activeMicStream = stream;
         mediaRecorder = new MediaRecorder(stream);
         audioChunks = [];
         elapsedSeconds = 0;
+        isRecordingActive = true;
 
         updateTimerDisplay(0, targetDuration);
         setProgressPercent(2);
         showBottomBar("recording");
 
-        mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
-        mediaRecorder.onstop = () => {
-          clearInterval(timerInterval);
-          stream.getTracks().forEach(track => track.stop());
-
-          recordedBlob = new Blob(audioChunks, { type: "audio/webm" });
-          document.getElementById("recStatus").textContent = "⏳ 演奏おわり！もうすぐ点数が出るよ...";
-          showBottomBar("waiting");
-          setProgressPercent(82);
-
-          autoScoreTimeout = setTimeout(() => {
-            runScoring(recordedBlob, "record.webm");
-          }, 1800);
+        let finalized = false;
+        const safeFinalizeOnce = () => {
+          if (finalized) return;
+          finalized = true;
+          finalizeRecordingAndScheduleScore();
         };
 
-        mediaRecorder.start();
+        mediaRecorder.ondataavailable = e => {
+          if (e.data && e.data.size > 0) {
+            audioChunks.push(e.data);
+          }
+        };
+        mediaRecorder.onstop = () => {
+          safeFinalizeOnce();
+        };
+
+        mediaRecorder.start(250);
         timerInterval = setInterval(() => {
+          if (!isRecordingActive) return;
           elapsedSeconds += 1;
           updateTimerDisplay(elapsedSeconds, targetDuration);
 
@@ -771,21 +815,41 @@
         document.getElementById("recStopBtn").className = "flex-1 py-3 bg-slate-700 text-white font-bold rounded-2xl shadow";
         document.getElementById("recStatus").textContent = "🔴 ろくおん中... ピアノをひいてね！";
       } catch (e) {
+        stopRecordingTimerOnly();
+        releaseMicStream();
         alert("マイクが使えませんでした。ファイル選択を試してね！");
       }
     });
 
     document.getElementById("recStopBtn").addEventListener("click", () => {
-      if (mediaRecorder && mediaRecorder.state !== "inactive") {
-        mediaRecorder.stop();
-      }
+      // ストップを押した瞬間にまずタイマーを確実に止める
+      stopRecordingTimerOnly();
+
       document.getElementById("recStartBtn").disabled = false;
       document.getElementById("recStopBtn").disabled = true;
       document.getElementById("recStopBtn").className = "flex-1 py-3 bg-slate-300 text-white font-bold rounded-2xl";
+      document.getElementById("recStatus").textContent = "⏳ 録音をとめています...";
+
+      try {
+        if (mediaRecorder && mediaRecorder.state !== "inactive") {
+          mediaRecorder.stop();
+          // 万一 onstop が発火しないブラウザでも 600ms 後に必ず完了処理へ進める
+          setTimeout(() => {
+            if (activeMicStream) {
+              finalizeRecordingAndScheduleScore();
+            }
+          }, 600);
+        } else {
+          finalizeRecordingAndScheduleScore();
+        }
+      } catch {
+        finalizeRecordingAndScheduleScore();
+      }
     });
 
     document.getElementById("scoreBtn").addEventListener("click", async () => {
       clearTimeout(autoScoreTimeout);
+      stopRecordingTimerOnly();
       const fileInput = document.getElementById("userFile").files[0];
       const audioToSend = fileInput || recordedBlob;
       await runScoring(audioToSend, fileInput ? fileInput.name : "record.webm");
