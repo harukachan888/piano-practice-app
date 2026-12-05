@@ -56,20 +56,22 @@ def convert_to_mono_wav(input_path: str) -> str:
 
 
 def build_part_preview_audio(src_audio: Path, part: str) -> Path:
-    """両手音源から右手（高音強調）・左手（低音強調）のお手本再生用MP3を生成してキャッシュする"""
+    """両手音源から右手（高音強調・低音抑制）・左手（低音強調・高音抑制）のお手本MP3を生成してキャッシュする"""
     if part not in {"right", "left"} or shutil.which("ffmpeg") is None:
         return src_audio
 
     stat = src_audio.stat()
-    cache_key = f"{src_audio.stem}_{part}_{int(stat.st_mtime)}_{stat.st_size}.mp3"
+    cache_key = f"{src_audio.stem}_{part}_v2_{int(stat.st_mtime)}_{stat.st_size}.mp3"
     out_path = PART_AUDIO_CACHE_DIR / cache_key
     if out_path.exists() and out_path.stat().st_size > 0:
         return out_path
 
     if part == "right":
-        af_filter = "highpass=f=240,treble=g=8:f=800,volume=1.35"
+        # 左手（低音域）を強くカットし、右手の旋律域を聞き取りやすくする
+        af_filter = "highpass=f=380:poles=2,equalizer=f=220:width_type=o:width=1.5:g=-14,treble=g=9:f=900,volume=1.3"
     else:
-        af_filter = "lowpass=f=360,bass=g=8:f=140,volume=1.35"
+        # 右手（高音域）を強くカットし、左手の伴奏域を聞き取りやすくする
+        af_filter = "lowpass=f=240:poles=2,equalizer=f=600:width_type=o:width=1.5:g=-14,bass=g=9:f=130,volume=1.3"
 
     fd, tmp_out = tempfile.mkstemp(suffix=".mp3")
     os.close(fd)
@@ -372,7 +374,6 @@ def build_ref_dict_from_sheet_contour(contour, page_count: int = 1):
             chroma[pc, i] = 1.0
             active_slots += 1
         else:
-            # 音符が途切れている箇所は直前/直後の音を弱めに補完
             prev_m = next((contour[j] for j in range(i - 1, -1, -1) if contour[j] is not None), None)
             if prev_m is not None:
                 chroma[int(prev_m) % 12, i] = 0.25
@@ -518,7 +519,6 @@ def discover_repo_audio_songs():
                 "sheet_file": matched_sheet["filename"] if matched_sheet else "",
             })
 
-    # 音源がなく楽譜ファイル（PDF/画像）しかない曲もリストに追加
     for sh in discover_repo_sheets():
         key = sh["norm_key"] or sh["stem"].lower()
         if key in seen_stems:
@@ -886,7 +886,6 @@ def api_score():
             result = evaluate_performance(alt_json, tmp_input, part, expected_total_sec=expected_sec)
             return jsonify(result)
 
-        # 音源がない場合は楽譜PDFからお手本データを生成して採点する
         matched_sheet = match_sheet_for_song(song_id, title)
         if matched_sheet and matched_sheet["path"].exists() and matched_sheet["path"].suffix.lower() == ".pdf":
             extracted = extract_sheet_tracks(matched_sheet["path"])
@@ -903,22 +902,3 @@ def api_score():
                 contour, page_count=max(1, extracted["page_count"])
             )
             result = evaluate_performance_from_data(
-                sheet_ref_data, tmp_input, part, expected_total_sec=expected_sec
-            )
-            return jsonify(result)
-
-        fallback = REF_DIR / "sample1_both.json"
-        if fallback.exists():
-            result = evaluate_performance(fallback, tmp_input, part, expected_total_sec=expected_sec)
-            return jsonify(result)
-
-        return jsonify({"error": "お手本データ・楽譜データが見つかりません"}), 404
-    except Exception as e:
-        return jsonify({"error": f"解析エラー: {str(e)}"}), 500
-    finally:
-        if os.path.exists(tmp_input):
-            os.remove(tmp_input)
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=True)
