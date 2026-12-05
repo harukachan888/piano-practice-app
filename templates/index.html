@@ -5,16 +5,37 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ぴあの れんしゅう アプリ</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&display=swap" rel="stylesheet">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;700;800;900&display=swap" rel="stylesheet">
   <style>
     body {
       font-family: 'M PLUS Rounded 1c', sans-serif;
       background-color: #FFFBEB;
-      padding-bottom: 110px;
+      padding-bottom: 120px;
+    }
+    @keyframes popCountdown {
+      0% { transform: scale(0.5); opacity: 0; }
+      40% { transform: scale(1.15); opacity: 1; }
+      100% { transform: scale(1.0); opacity: 1; }
+    }
+    .countdown-pop {
+      animation: popCountdown 0.45s ease-out;
     }
   </style>
 </head>
 <body class="min-h-screen text-slate-800 p-4 md:p-8">
+  <!-- 3・2・1 カウントダウン オーバーレイ -->
+  <div id="countdownOverlay" class="hidden fixed inset-0 z-50 bg-slate-900/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center">
+    <div class="text-amber-300 font-extrabold text-xl md:text-2xl mb-4">🎹 じゅんびしてね！</div>
+    <div id="countdownNumber" class="w-40 h-40 md:w-48 md:h-48 rounded-full bg-gradient-to-br from-rose-500 to-amber-500 border-8 border-white shadow-2xl flex items-center justify-center text-white text-7xl md:text-8xl font-black">
+      3
+    </div>
+    <p id="countdownSubText" class="text-white font-bold text-base mt-6">カウントがおわったら ろくおんスタート！</p>
+    <button type="button" id="cancelCountdownBtn" class="mt-6 px-5 py-2 rounded-full bg-white/20 hover:bg-white/30 text-white text-sm font-bold border border-white/40">
+      キャンセル
+    </button>
+  </div>
+
   <div class="max-w-xl mx-auto bg-white rounded-3xl shadow-lg p-6 border-4 border-amber-200">
     <h1 class="text-2xl md:text-3xl font-extrabold text-center text-amber-600 mb-6">🎹 ぴあの れんしゅう ちょう</h1>
 
@@ -44,36 +65,48 @@
         <select id="songSelect" class="w-full p-3 rounded-2xl border-2 border-amber-300 bg-amber-50 font-bold text-lg"></select>
         <p id="songListStatus" class="text-xs text-slate-500 mt-1"></p>
 
-        <!-- 選択中の曲にひもづいた楽譜PDF＆メモ表示 -->
+        <!-- 選択中の曲にひもづいた楽譜PDF（スマホでも別ページに飛ばずこの場で全ページ描画） -->
         <div id="sheetInfoBox" class="mt-2 p-3 rounded-2xl bg-violet-50/90 border-2 border-violet-200 text-xs text-slate-700 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-bold text-violet-900">📄 楽譜・れんしゅうメモ</span>
+            <span class="font-bold text-violet-900">🎼 楽譜ビューア（このページで表示）</span>
             <div class="flex gap-1.5">
-              <a id="openRepoSheetLink" href="#" target="_blank" rel="noopener"
-                 class="hidden px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold shadow-sm">
-                📄 楽譜をべつ画面でひらく
-              </a>
               <button type="button" id="toggleInlineSheetBtn"
-                      class="hidden px-3 py-1.5 rounded-xl bg-white border border-violet-400 text-violet-900 font-bold hover:bg-violet-100">
-                👀 ここでみる
+                      class="hidden px-3 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white font-bold shadow-sm">
+                👀 ここで楽譜をみる
               </button>
+              <a id="openRepoSheetLink" href="#" target="_blank" rel="noopener"
+                 class="hidden px-2.5 py-1.5 rounded-xl bg-white border border-violet-300 text-violet-800 font-bold hover:bg-violet-100">
+                ↗ 拡大
+              </a>
             </div>
           </div>
           <div id="sheetInfoFile" class="text-slate-600">楽譜ファイル：未登録</div>
-          <div id="sheetInfoMemo" class="text-slate-700 whitespace-pre-line">メモ：まだありません</div>
-          <div id="inlineSheetPreviewWrap" class="hidden pt-2">
-            <iframe id="inlineSheetFrame" src="" class="w-full h-96 rounded-xl border border-violet-300 bg-white"></iframe>
+          <div id="sheetTrackBadge" class="hidden text-violet-800 font-bold"></div>
+
+          <!-- PDF.js によるページ内楽譜キャンバス表示エリア -->
+          <div id="inlineSheetPreviewWrap" class="hidden pt-2 space-y-2">
+            <div class="flex items-center justify-between bg-white px-3 py-1.5 rounded-xl border border-violet-200">
+              <span id="pdfPageStatus" class="font-bold text-violet-900">よみこみ中...</span>
+              <div class="flex items-center gap-1.5">
+                <button type="button" id="pdfZoomOutBtn" class="px-2 py-0.5 rounded bg-violet-100 font-bold text-violet-900">－</button>
+                <button type="button" id="pdfZoomInBtn" class="px-2 py-0.5 rounded bg-violet-100 font-bold text-violet-900">＋</button>
+              </div>
+            </div>
+            <div id="pdfPagesContainer" class="max-h-[460px] overflow-y-auto space-y-3 p-2 bg-slate-200/80 rounded-xl border border-violet-300"></div>
           </div>
         </div>
       </div>
 
       <div>
-        <label class="block font-bold text-slate-700 mb-1">② パートを えらぶ</label>
+        <div class="flex items-center justify-between mb-1">
+          <label class="block font-bold text-slate-700">② パートを えらぶ（楽譜の右手・左手に対応）</label>
+        </div>
         <div class="grid grid-cols-3 gap-2" id="partButtons">
           <button type="button" data-part="right" class="part-btn py-3 rounded-2xl border-2 border-slate-200 font-bold bg-slate-50">✋ みぎて</button>
           <button type="button" data-part="left" class="part-btn py-3 rounded-2xl border-2 border-slate-200 font-bold bg-slate-50">🤚 ひだりて</button>
           <button type="button" data-part="both" class="part-btn py-3 rounded-2xl border-2 border-amber-500 font-bold bg-amber-100 text-amber-800">👐 りょうて</button>
         </div>
+        <p id="partGuideHint" class="text-xs text-slate-500 mt-1">※ 楽譜のト音記号（右手）・ヘ音記号（左手）を分けて練習＆採点できます。</p>
       </div>
 
       <!-- おてほん再生ボックス（演奏前に速さ・テンポを確認） -->
@@ -97,67 +130,51 @@
       </div>
 
       <div>
-        <label for="refDurationInput" class="block font-bold text-slate-700 mb-1">⏱️ おてほんの ながさ（びょう・にんい）</label>
+        <label for="refDurationInput" class="block font-bold text-slate-700 mb-1">⏱️ おてほんの ながさ（びょう）</label>
         <div class="flex items-center gap-2">
-          <input type="number" id="refDurationInput" min="1" max="1200" placeholder="例：98（お手本を選ぶと自動取得もします）"
+          <input type="number" id="refDurationInput" min="1" max="1200" placeholder="例：98（自動で読み取ります）"
                  class="w-full p-2.5 rounded-2xl border-2 border-amber-200 bg-white font-bold text-slate-700" />
           <span class="font-bold text-slate-600 shrink-0">びょう</span>
         </div>
-        <p id="refDurationHint" class="text-xs text-slate-500 mt-1">※ お手本ファイルを選ぶと自動で長さを読み取り、保存されます（手入力もOK）</p>
       </div>
     </div>
 
-    <details open class="mb-6 bg-sky-50 p-4 rounded-2xl border-2 border-sky-200">
-      <summary class="font-bold text-sky-700 cursor-pointer">🔧 お手本（おんげん）を とうろくする</summary>
-      <p class="text-sm text-slate-600 mt-2 mb-3">選んだ曲・パートのお手本ファイル（.wav / .m4a / .mp3）を登録します。登録した曲は①のリストに追加されます。</p>
+    <!-- ③ 演奏＆精密採点風音程バー -->
+    <div class="bg-amber-50 p-5 rounded-2xl border-2 border-amber-200 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="font-extrabold text-lg text-amber-800">③ じぶんの えんそうを さいてん！</h2>
+        <span id="activePartBadge" class="px-2.5 py-1 rounded-full bg-amber-200 text-amber-900 text-xs font-extrabold">👐 りょうてモード</span>
+      </div>
 
-      <input type="file" id="refFile" accept="audio/*" class="block w-full text-sm mb-3" />
+      <!-- カラオケ精密採点風の音程バー＆演奏区間（1〜6） -->
+      <div class="rounded-2xl overflow-hidden border-2 border-sky-400 shadow-inner bg-gradient-to-b from-sky-500 via-sky-300 to-sky-100 p-3 space-y-2">
+        <div class="flex items-center justify-between text-xs font-extrabold text-white drop-shadow">
+          <span>🎵 せいみつさいてん 音程バー（お手本ガイド ＆ リアルタイム演奏）</span>
+          <span id="pitchLiveLabel" class="bg-slate-900/50 px-2 py-0.5 rounded-full">たいき中</span>
+        </div>
 
-      <div class="mb-3">
-        <label for="refTitleInput" class="block text-sm font-bold text-sky-900 mb-1">🎵 きょくの タイトル（①に追加されます）</label>
-        <input type="text" id="refTitleInput" placeholder="例：[Vol.3] メヌエットト短調"
-               class="w-full p-2.5 rounded-xl border-2 border-sky-200 bg-white font-bold text-slate-700 mb-2" />
+        <div class="relative w-full h-36 rounded-xl overflow-hidden border border-white/60 bg-sky-900/20">
+          <canvas id="pitchBarCanvas" width="560" height="144" class="w-full h-full block"></canvas>
+        </div>
 
-        <div class="flex flex-wrap gap-1.5 items-center">
-          <span class="text-xs font-bold text-sky-800">巻数を先頭につける：</span>
-          <button type="button" data-vol="[Vol.1]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.1</button>
-          <button type="button" data-vol="[Vol.2]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.2</button>
-          <button type="button" data-vol="[Vol.3]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-sky-200 border border-sky-400 text-sky-950 hover:bg-sky-300">Vol.3</button>
-          <button type="button" data-vol="[Vol.4]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.4</button>
-          <button type="button" data-vol="[Vol.5]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.5</button>
-          <button type="button" data-vol="[Vol.6]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.6</button>
-          <button type="button" data-vol="[Vol.7]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.7</button>
-          <button type="button" data-vol="[Vol.8]" class="vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100">Vol.8</button>
+        <!-- 演奏区間 1〜6 インジケーター -->
+        <div class="flex items-center justify-between gap-2 pt-0.5">
+          <span class="text-[11px] font-extrabold text-slate-800 bg-white/80 px-2 py-0.5 rounded">いまの区間</span>
+          <div class="flex items-center bg-slate-800 text-white rounded-md overflow-hidden border border-slate-600 text-xs font-black shadow" id="sectionSegments">
+            <span class="px-2 py-0.5 bg-slate-700 text-amber-200 border-r border-slate-600">演奏区間</span>
+            <span data-sec="1" class="sec-box px-2.5 py-0.5 bg-amber-400 text-slate-950 border-r border-slate-600">1</span>
+            <span data-sec="2" class="sec-box px-2.5 py-0.5 text-slate-300 border-r border-slate-600">2</span>
+            <span data-sec="3" class="sec-box px-2.5 py-0.5 text-slate-300 border-r border-slate-600">3</span>
+            <span data-sec="4" class="sec-box px-2.5 py-0.5 text-slate-300 border-r border-slate-600">4</span>
+            <span data-sec="5" class="sec-box px-2.5 py-0.5 text-slate-300 border-r border-slate-600">5</span>
+            <span data-sec="6" class="sec-box px-2.5 py-0.5 text-slate-300">6</span>
+          </div>
         </div>
       </div>
 
-      <button id="registerRefBtn" type="button" class="w-full py-2.5 bg-sky-500 hover:bg-sky-600 text-white font-bold rounded-xl shadow">お手本として とうろく</button>
-      <p id="refStatus" class="text-sm font-bold text-sky-800 mt-2"></p>
-    </details>
-
-    <!-- 楽譜メモ保存ボックス -->
-    <details class="mb-6 bg-violet-50 p-4 rounded-2xl border-2 border-violet-200">
-      <summary class="font-bold text-violet-800 cursor-pointer">📝 楽譜の れんしゅうメモを かく</summary>
-      <p class="text-xs text-slate-600 mt-2 mb-3">※ 楽譜PDF自体を全端末で開きたい場合は、GitHubリポジトリに音声と同じファイル名（例：<code>勇敢な騎手子どものためのアルバムOp.68よりNo.8.pdf</code>）でアップすると自動で「楽譜をひらく」ボタンが出ます。</p>
-
-      <input type="file" id="sheetFileInput" accept=".pdf,image/*" class="block w-full text-sm mb-3 bg-white p-2 rounded-xl border border-violet-200" />
-
-      <div class="mb-3">
-        <label for="sheetMemoInput" class="block text-xs font-bold text-violet-900 mb-1">📝 楽譜の れんしゅうメモ（調・拍子・気をつけるところなど）</label>
-        <textarea id="sheetMemoInput" rows="2" placeholder="例：6/8拍子・Allegro。sfとスタッカートを意識、指番号に注意"
-                  class="w-full p-2.5 rounded-xl border-2 border-violet-200 bg-white text-sm text-slate-700"></textarea>
-      </div>
-
-      <button id="saveSheetBtn" type="button" class="w-full py-2.5 bg-violet-500 hover:bg-violet-600 text-white font-bold rounded-xl shadow">楽譜メモを ほぞん</button>
-      <p id="sheetStatus" class="text-xs font-bold text-violet-800 mt-2"></p>
-    </details>
-
-    <div class="bg-amber-50 p-5 rounded-2xl border-2 border-amber-200 space-y-4">
-      <h2 class="font-extrabold text-lg text-amber-800">③ じぶんの えんそうを さいてん！</h2>
-
       <div class="flex gap-2">
-        <button id="recStartBtn" type="button" class="flex-1 py-3 bg-rose-500 hover:bg-rose-600 text-white font-bold rounded-2xl shadow">🎤 ろくおん スタート</button>
-        <button id="recStopBtn" type="button" disabled class="flex-1 py-3 bg-slate-300 text-white font-bold rounded-2xl">⏹️ ストップ</button>
+        <button id="recStartBtn" type="button" class="flex-1 py-3.5 bg-rose-500 hover:bg-rose-600 text-white font-extrabold rounded-2xl shadow">🎤 ろくおん スタート（3・2・1）</button>
+        <button id="recStopBtn" type="button" disabled class="flex-1 py-3.5 bg-slate-300 text-white font-bold rounded-2xl">⏹️ ストップ</button>
       </div>
       <p id="recStatus" class="text-center text-sm font-bold text-rose-600"></p>
 
@@ -190,7 +207,7 @@
   </div>
 
   <!-- カラオケ風の画面下バー -->
-  <div id="bottomBar" class="hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur border-t-4 border-amber-400 shadow-2xl px-4 py-3">
+  <div id="bottomBar" class="hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur border-t-4 border-amber-400 shadow-2xl px-4 py-3">
     <div class="max-w-xl mx-auto space-y-2">
       <div class="flex items-center justify-between text-sm font-extrabold">
         <span id="barStatusText" class="text-rose-600">🔴 えんそう中...</span>
@@ -203,17 +220,16 @@
   </div>
 
   <script>
+    if (window.pdfjsLib) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+    }
+
     const STORAGE_SONGS_KEY = "piano_app_song_catalog_v2";
     const STORAGE_DELETED_IDS_KEY = "piano_app_deleted_song_ids_v1";
     const STORAGE_DURATIONS_KEY = "piano_app_ref_durations_v2";
-    const STORAGE_LAST_VOL_KEY = "piano_app_last_vol_v1";
-    const STORAGE_SHEETS_KEY = "piano_app_sheet_notes_v1";
 
     const DEFAULT_SONGS = [
-      { id: "sample1", title: "テストきょく（Sample1）", vol: "" },
-      { id: "suzuki2_01", title: "[Vol.2] 1. ユダス・マカベウスの主題による変奏曲", vol: "[Vol.2]" },
-      { id: "suzuki2_02", title: "[Vol.2] 2. ミュゼット", vol: "[Vol.2]" },
-      { id: "suzuki3_01", title: "[Vol.3] 1. ソナチネ Op.36-1", vol: "[Vol.3]" }
+      { id: "sample1", title: "テストきょく（Sample1）", vol: "" }
     ];
 
     let selectedPart = "both";
@@ -226,10 +242,23 @@
     let isRecordingActive = false;
 
     let timerInterval = null;
+    let countdownInterval = null;
     let elapsedSeconds = 0;
     let autoScoreTimeout = null;
-    let localPreviewObjectUrl = null;
     let serverSheetsList = [];
+
+    // PDF.js 描画用ステート
+    let currentPdfDoc = null;
+    let currentPdfScale = 1.25;
+    let isInlineSheetOpen = false;
+
+    // 精密採点風 音程バー用ステート
+    let guideContour = new Array(96).fill(null);
+    let userLiveContour = new Array(96).fill(null);
+    let pitchAnalyser = null;
+    let pitchAudioCtx = null;
+    let pitchAnimFrame = null;
+    let currentProgressRatio = 0;
 
     function loadJson(key, fallback) {
       try {
@@ -256,47 +285,19 @@
     songCatalog = songCatalog.filter(s => !deletedSongIds.has(s.id));
 
     const refDurations = loadJson(STORAGE_DURATIONS_KEY, {});
-    const sheetNotes = loadJson(STORAGE_SHEETS_KEY, {});
-    let lastSelectedVol = localStorage.getItem(STORAGE_LAST_VOL_KEY) || "[Vol.3]";
 
     function stripExistingVolPrefix(text) {
       return text.replace(/^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]\s*/i, "").trim();
     }
 
-    function extractVolumeTag(filename) {
-      if (!filename) return "";
-      const volMatch = filename.match(/(?:^|[\s_\-\[\(（])vol\.?\s*(\d+)(?=[\s_\-\.\]\)\)）]|$)/i);
-      if (volMatch) return `[Vol.${volMatch[1]}]`;
-      const kanMatch = filename.match(/(?:^|[\s_\-\[\(（])第?\s*(\d+)\s*巻(?=[\s_\-\.\]\)\)）]|$)/);
-      if (kanMatch) return `[第${kanMatch[1]}巻]`;
-      return "";
+    function normalizeLooseKey(text) {
+      const s = stripExistingVolPrefix(text || "").toLowerCase().replace(/騎士/g, "騎手");
+      return s.replace(/[^a-z0-9ぁ-んァ-ヶ一-龠]+/g, "");
     }
 
     function detectVolFromTitle(title) {
       const m = title.match(/^(\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\])/i);
       return m ? m[1] : "";
-    }
-
-    function buildTitleWithVol(baseName, explicitVol = "") {
-      const cleanBase = stripExistingVolPrefix(baseName);
-      const detectedVol = extractVolumeTag(baseName);
-      const volToUse = explicitVol || detectedVol || lastSelectedVol;
-      return volToUse ? `${volToUse} ${cleanBase}` : cleanBase;
-    }
-
-    function makeUniqueSongId(title) {
-      const slug = title
-        .toLowerCase()
-        .replace(/[^a-z0-9ぁ-んァ-ヶ一-龠]+/g, "_")
-        .replace(/^_+|_+$/g, "")
-        .slice(0, 24) || "song";
-      let candidate = `s_${slug}`;
-      let idx = 2;
-      while (songCatalog.some(s => s.id === candidate)) {
-        candidate = `s_${slug}_${idx}`;
-        idx += 1;
-      }
-      return candidate;
     }
 
     function getCurrentKey() {
@@ -314,29 +315,83 @@
     function findServerSheetForSong(song) {
       if (!song) return null;
       if (song.sheet_file) return song.sheet_file;
-      const cleanTitle = stripExistingVolPrefix(song.title || "").toLowerCase();
+      const targetKey = normalizeLooseKey(song.title || "");
+      if (!targetKey) return null;
       const matched = serverSheetsList.find(
-        sh => sh.song_id === song.id || (cleanTitle && sh.clean_stem.toLowerCase() === cleanTitle)
+        sh => sh.song_id === song.id ||
+          (sh.norm_key && (sh.norm_key === targetKey || sh.norm_key.includes(targetKey) || targetKey.includes(sh.norm_key)))
       );
       return matched ? matched.filename : null;
     }
 
+    // ==========================================
+    // PDF.js によるページ内直接レンダリング（Androidでも別ページを開かせない）
+    // ==========================================
+    async function renderPdfPagesInline(url) {
+      const container = document.getElementById("pdfPagesContainer");
+      const statusEl = document.getElementById("pdfPageStatus");
+      container.innerHTML = "";
+      statusEl.textContent = "楽譜をよみこみ中...";
+
+      try {
+        if (!window.pdfjsLib) {
+          statusEl.textContent = "PDF表示ライブラリの読み込みに失敗しました。";
+          return;
+        }
+        const loadingTask = pdfjsLib.getDocument(url);
+        currentPdfDoc = await loadingTask.promise;
+        const total = currentPdfDoc.numPages;
+        statusEl.textContent = `全 ${total} ページ（スクロールでページ送り）`;
+
+        for (let pageNum = 1; pageNum <= total; pageNum++) {
+          const page = await currentPdfDoc.getPage(pageNum);
+          const viewport = page.getViewport({ scale: currentPdfScale });
+          const canvas = document.createElement("canvas");
+          canvas.className = "w-full h-auto bg-white rounded-lg shadow block mx-auto";
+          canvas.width = viewport.width;
+          canvas.height = viewport.height;
+          const ctx = canvas.getContext("2d");
+
+          const pageWrap = document.createElement("div");
+          pageWrap.className = "space-y-1";
+          const label = document.createElement("div");
+          label.className = "text-[11px] font-bold text-slate-600 text-right pr-1";
+          label.textContent = `${pageNum} / ${total} ページ`;
+
+          pageWrap.appendChild(canvas);
+          pageWrap.appendChild(label);
+          container.appendChild(pageWrap);
+
+          await page.render({ canvasContext: ctx, viewport }).promise;
+        }
+      } catch (err) {
+        statusEl.textContent = "楽譜の描画中にエラーが起きました。";
+      }
+    }
+
+    document.getElementById("pdfZoomInBtn").addEventListener("click", () => {
+      if (!currentPdfDoc) return;
+      currentPdfScale = Math.min(2.5, currentPdfScale + 0.25);
+      const url = document.getElementById("toggleInlineSheetBtn").dataset.sheetUrl;
+      if (url && isInlineSheetOpen) renderPdfPagesInline(url);
+    });
+
+    document.getElementById("pdfZoomOutBtn").addEventListener("click", () => {
+      if (!currentPdfDoc) return;
+      currentPdfScale = Math.max(0.75, currentPdfScale - 0.25);
+      const url = document.getElementById("toggleInlineSheetBtn").dataset.sheetUrl;
+      if (url && isInlineSheetOpen) renderPdfPagesInline(url);
+    });
+
     function refreshSheetInfoBox() {
       const songId = document.getElementById("songSelect").value;
       const fileEl = document.getElementById("sheetInfoFile");
-      const memoEl = document.getElementById("sheetInfoMemo");
-      const inputEl = document.getElementById("sheetMemoInput");
       const openLink = document.getElementById("openRepoSheetLink");
       const toggleBtn = document.getElementById("toggleInlineSheetBtn");
       const previewWrap = document.getElementById("inlineSheetPreviewWrap");
-      const previewFrame = document.getElementById("inlineSheetFrame");
-
-      previewWrap.classList.add("hidden");
-      previewFrame.src = "";
 
       const currentSong = songCatalog.find(s => s.id === songId);
       const serverSheetName = findServerSheetForSong(currentSong);
-      const localInfo = songId ? sheetNotes[songId] : null;
 
       if (serverSheetName && currentSong) {
         const sheetUrl = `/api/sheet_file?song_id=${encodeURIComponent(currentSong.id)}&title=${encodeURIComponent(currentSong.title)}`;
@@ -344,81 +399,274 @@
         openLink.classList.remove("hidden");
         toggleBtn.classList.remove("hidden");
         toggleBtn.dataset.sheetUrl = sheetUrl;
+        fileEl.textContent = `楽譜ファイル：${serverSheetName}`;
+
+        if (isInlineSheetOpen) {
+          previewWrap.classList.remove("hidden");
+          toggleBtn.textContent = "🙈 楽譜をとじる";
+          renderPdfPagesInline(sheetUrl);
+        } else {
+          previewWrap.classList.add("hidden");
+          toggleBtn.textContent = "👀 ここで楽譜をみる";
+        }
       } else {
         openLink.classList.add("hidden");
         toggleBtn.classList.add("hidden");
+        previewWrap.classList.add("hidden");
         delete toggleBtn.dataset.sheetUrl;
-      }
-
-      const displayFileName = serverSheetName || (localInfo && localInfo.fileName) || "未登録";
-      fileEl.textContent = `楽譜ファイル：${displayFileName}`;
-
-      if (localInfo && localInfo.memo) {
-        memoEl.textContent = `メモ：${localInfo.memo}`;
-        inputEl.value = localInfo.memo;
-      } else {
-        memoEl.textContent = "メモ：まだありません";
-        if (!document.getElementById("sheetFileInput").files[0]) {
-          inputEl.value = "";
-        }
+        fileEl.textContent = "楽譜ファイル：未登録";
       }
     }
 
     document.getElementById("toggleInlineSheetBtn").addEventListener("click", () => {
       const toggleBtn = document.getElementById("toggleInlineSheetBtn");
       const previewWrap = document.getElementById("inlineSheetPreviewWrap");
-      const previewFrame = document.getElementById("inlineSheetFrame");
       const url = toggleBtn.dataset.sheetUrl;
       if (!url) return;
 
-      if (previewWrap.classList.contains("hidden")) {
-        previewFrame.src = url;
+      isInlineSheetOpen = !isInlineSheetOpen;
+      if (isInlineSheetOpen) {
         previewWrap.classList.remove("hidden");
-        toggleBtn.textContent = "🙈 とじる";
+        toggleBtn.textContent = "🙈 楽譜をとじる";
+        renderPdfPagesInline(url);
       } else {
         previewWrap.classList.add("hidden");
-        previewFrame.src = "";
-        toggleBtn.textContent = "👀 ここでみる";
+        toggleBtn.textContent = "👀 ここで楽譜をみる";
       }
     });
 
-    document.getElementById("sheetFileInput").addEventListener("change", (e) => {
-      const f = e.target.files[0];
-      const statusEl = document.getElementById("sheetStatus");
-      if (!f) return;
-      statusEl.textContent = `「${f.name}」を選択中（「楽譜メモを ほぞん」でブラウザに保存できます）`;
-    });
-
-    document.getElementById("saveSheetBtn").addEventListener("click", () => {
+    // ==========================================
+    // 楽譜＆パート別（右手・左手・両手）ガイドバーと演奏区間1〜6
+    // ==========================================
+    async function loadSheetAndGuideContour() {
       const songId = document.getElementById("songSelect").value;
-      const statusEl = document.getElementById("sheetStatus");
-      const fileInput = document.getElementById("sheetFileInput");
-      const memoText = document.getElementById("sheetMemoInput").value.trim();
+      const badgeEl = document.getElementById("sheetTrackBadge");
+      if (!songId) return;
+      const currentSong = songCatalog.find(s => s.id === songId);
+      const title = currentSong ? currentSong.title : "";
 
-      if (!songId) {
-        statusEl.textContent = "先に①で曲を選んでね！";
-        return;
+      try {
+        const url = `/api/sheet_analysis?song_id=${encodeURIComponent(songId)}&title=${encodeURIComponent(title)}&part=${encodeURIComponent(selectedPart)}`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data = await res.json();
+
+        if (Array.isArray(data.guide_contour)) {
+          guideContour = data.guide_contour;
+        }
+        if (data.duration_sec && data.duration_sec > 0) {
+          const inputEl = document.getElementById("refDurationInput");
+          if (!inputEl.value) {
+            inputEl.value = Math.round(data.duration_sec);
+            refDurations[getCurrentKey()] = Math.round(data.duration_sec);
+            saveJson(STORAGE_DURATIONS_KEY, refDurations);
+          }
+        }
+        if (data.sheet && data.sheet.has_sheet) {
+          badgeEl.classList.remove("hidden");
+          if (data.sheet.has_vector_notes) {
+            badgeEl.textContent = `🎼 楽譜解析OK（全${data.sheet.page_count}ページ / 右手音符:${data.sheet.right_note_count}・左手音符:${data.sheet.left_note_count}）`;
+          } else {
+            badgeEl.textContent = `🎼 楽譜PDF読込OK（全${data.sheet.page_count}ページ / 音源連動パート練習対応）`;
+          }
+        } else {
+          badgeEl.classList.add("hidden");
+        }
+        drawPitchBars();
+      } catch {
+        // 無視
+      }
+    }
+
+    function updateSectionSegments(ratio) {
+      const clamped = Math.max(0, Math.min(0.9999, ratio));
+      const activeSec = Math.floor(clamped * 6) + 1;
+      document.querySelectorAll(".sec-box").forEach(box => {
+        const secNum = Number(box.dataset.sec);
+        if (secNum === activeSec) {
+          box.className = "sec-box px-2.5 py-0.5 bg-amber-400 text-slate-950 font-black border-r border-slate-600 scale-105 transition";
+        } else if (secNum < activeSec) {
+          box.className = "sec-box px-2.5 py-0.5 bg-emerald-600 text-white border-r border-slate-600";
+        } else {
+          box.className = "sec-box px-2.5 py-0.5 text-slate-300 border-r border-slate-600";
+        }
+      });
+    }
+
+    function drawPitchBars() {
+      const canvas = document.getElementById("pitchBarCanvas");
+      if (!canvas) return;
+      const ctx = canvas.getContext("2d");
+      const W = canvas.width;
+      const H = canvas.height;
+      ctx.clearRect(0, 0, W, H);
+
+      // 五線風の横ガイドライン
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+      ctx.lineWidth = 1;
+      for (let i = 1; i <= 7; i++) {
+        const y = (H / 8) * i;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(W, y);
+        ctx.stroke();
       }
 
-      const selectedFile = fileInput.files[0];
-      const prev = sheetNotes[songId] || {};
-      const fileNameToSave = selectedFile ? selectedFile.name : (prev.fileName || "");
-
-      if (!fileNameToSave && !memoText) {
-        statusEl.textContent = "楽譜ファイルを選ぶか、練習メモを入力してね！";
-        return;
+      // 6区間の縦区切り線
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+      for (let s = 1; s < 6; s++) {
+        const x = (W / 6) * s;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, H);
+        ctx.stroke();
       }
 
-      sheetNotes[songId] = {
-        fileName: fileNameToSave,
-        memo: memoText,
-        updatedAt: new Date().toISOString()
+      // パートに応じた音域レンジ（MIDI）
+      const minMidi = selectedPart === "left" ? 38 : (selectedPart === "right" ? 58 : 45);
+      const maxMidi = selectedPart === "left" ? 64 : (selectedPart === "right" ? 86 : 82);
+      const midiToY = (midi) => {
+        const norm = (midi - minMidi) / Math.max(1, maxMidi - minMidi);
+        const clamped = Math.max(0.06, Math.min(0.94, norm));
+        return H - clamped * H;
       };
-      saveJson(STORAGE_SHEETS_KEY, sheetNotes);
-      refreshSheetInfoBox();
-      statusEl.textContent = "✅ 選択中の曲に楽譜メモを保存しました！";
-    });
 
+      const bins = 96;
+      const binW = W / bins;
+
+      // 1. お手本ガイドバー（半透明の白枠・水色バー）
+      for (let i = 0; i < bins; i++) {
+        const m = guideContour[i];
+        if (m === null || m === undefined) continue;
+        const x = i * binW + 1;
+        const y = midiToY(m) - 5;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.45)";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.85)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(x, y, Math.max(3, binW - 1.5), 10, 4);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // 2. 自分の演奏音程バー（黄色・一致時はピンク/ゴールド発光＋キラキラ）
+      for (let i = 0; i < bins; i++) {
+        const u = userLiveContour[i];
+        if (u === null || u === undefined) continue;
+        const g = guideContour[i];
+        const diff = (g !== null && g !== undefined) ? Math.abs(u - g) : 99;
+        const isHit = diff <= 2 || (diff % 12 === 0);
+
+        const x = i * binW + 1;
+        const y = midiToY(u) - 4;
+        ctx.fillStyle = isHit ? "#FDE047" : "#FB923C";
+        ctx.beginPath();
+        ctx.roundRect(x, y, Math.max(3, binW - 1.5), 8, 4);
+        ctx.fill();
+
+        if (isHit && i % 3 === 0) {
+          // キラキラ星エフェクト
+          ctx.fillStyle = "#FFFFFF";
+          ctx.beginPath();
+          ctx.arc(x + binW * 0.5, y - 4, 2.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // 3. 現在の再生・録音カーソル（縦の黄色バー）
+      const cursorX = Math.max(2, Math.min(W - 2, currentProgressRatio * W));
+      ctx.strokeStyle = "#FACC15";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(cursorX, 4);
+      ctx.lineTo(cursorX, H - 4);
+      ctx.stroke();
+    }
+
+    function detectPitchFromTimeDomain(buf, sampleRate) {
+      // 自己相関法で基本周波数を推定
+      let rms = 0;
+      for (let i = 0; i < buf.length; i++) rms += buf[i] * buf[i];
+      rms = Math.sqrt(rms / buf.length);
+      if (rms < 0.015) return null;
+
+      const minLag = Math.floor(sampleRate / 1200);
+      const maxLag = Math.floor(sampleRate / 65);
+      let bestLag = -1;
+      let bestCorr = 0;
+
+      for (let lag = minLag; lag <= maxLag; lag++) {
+        let corr = 0;
+        for (let i = 0; i < buf.length - lag; i++) {
+          corr += buf[i] * buf[i + lag];
+        }
+        if (corr > bestCorr) {
+          bestCorr = corr;
+          bestLag = lag;
+        }
+      }
+      if (bestLag <= 0) return null;
+      const freq = sampleRate / bestLag;
+      return Math.round(69 + 12 * Math.log2(freq / 440));
+    }
+
+    function startLivePitchVisualizer(stream, targetDurationSec) {
+      stopLivePitchVisualizer();
+      userLiveContour = new Array(96).fill(null);
+      currentProgressRatio = 0;
+      updateSectionSegments(0);
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      pitchAudioCtx = new AudioCtx();
+      const source = pitchAudioCtx.createMediaStreamSource(stream);
+      pitchAnalyser = pitchAudioCtx.createAnalyser();
+      pitchAnalyser.fftSize = 2048;
+      source.connect(pitchAnalyser);
+
+      const timeBuf = new Float32Array(pitchAnalyser.fftSize);
+      const noteNames = ["ド", "ド#", "レ", "レ#", "ミ", "ファ", "ファ#", "ソ", "ソ#", "ラ", "ラ#", "シ"];
+
+      const tick = () => {
+        if (!isRecordingActive || !pitchAnalyser) return;
+        pitchAnalyser.getFloatTimeDomainData(timeBuf);
+        const midi = detectPitchFromTimeDomain(timeBuf, pitchAudioCtx.sampleRate);
+
+        const totalSec = (targetDurationSec && targetDurationSec > 0) ? targetDurationSec : 45;
+        currentProgressRatio = Math.min(0.99, elapsedSeconds / totalSec);
+        const slot = Math.min(95, Math.max(0, Math.floor(currentProgressRatio * 96)));
+
+        if (midi !== null && midi >= 36 && midi <= 96) {
+          userLiveContour[slot] = midi;
+          const noteName = noteNames[((midi % 12) + 12) % 12];
+          document.getElementById("pitchLiveLabel").textContent = `🎵 検出中: ${noteName}`;
+        } else {
+          document.getElementById("pitchLiveLabel").textContent = "🎤 えんそう中...";
+        }
+
+        updateSectionSegments(currentProgressRatio);
+        drawPitchBars();
+        pitchAnimFrame = requestAnimationFrame(tick);
+      };
+      pitchAnimFrame = requestAnimationFrame(tick);
+    }
+
+    function stopLivePitchVisualizer() {
+      if (pitchAnimFrame !== null) {
+        cancelAnimationFrame(pitchAnimFrame);
+        pitchAnimFrame = null;
+      }
+      if (pitchAudioCtx) {
+        pitchAudioCtx.close().catch(() => {});
+        pitchAudioCtx = null;
+      }
+      pitchAnalyser = null;
+    }
+
+    // ==========================================
+    // お手本オーディオプレイヤー
+    // ==========================================
     const refAudioPlayerEl = document.getElementById("refAudioPlayer");
 
     function applyPlaybackRate(rate) {
@@ -450,11 +698,6 @@
       const durBadge = document.getElementById("refPlayerDuration");
       const songId = document.getElementById("songSelect").value;
 
-      if (localPreviewObjectUrl) {
-        URL.revokeObjectURL(localPreviewObjectUrl);
-        localPreviewObjectUrl = null;
-      }
-
       if (!songId) {
         refAudioPlayerEl.removeAttribute("src");
         refAudioPlayerEl.load();
@@ -480,7 +723,7 @@
         const sec = Math.round(d);
         durBadge.textContent = `長さ: ${formatTime(sec)}（${sec}びょう）`;
         const inputEl = document.getElementById("refDurationInput");
-        if (!inputEl.value && document.getElementById("songSelect").value) {
+        if (document.getElementById("songSelect").value) {
           inputEl.value = sec;
           refDurations[getCurrentKey()] = sec;
           saveJson(STORAGE_DURATIONS_KEY, refDurations);
@@ -491,7 +734,7 @@
     refAudioPlayerEl.addEventListener("error", () => {
       if (!refAudioPlayerEl.getAttribute("src")) return;
       document.getElementById("refPlayerDuration").textContent = "";
-      document.getElementById("refPlayerStatus").textContent = "※ この曲のお手本音源はまだ登録されていません（下の「お手本をとうろくする」から追加できます）。";
+      document.getElementById("refPlayerStatus").textContent = "※ この曲のお手本音源は未登録です。";
     });
 
     function renderSongSelect(preferredSongId = null) {
@@ -510,7 +753,7 @@
         const emptyOpt = document.createElement("option");
         emptyOpt.value = "";
         emptyOpt.textContent = activeFilterVol === "ALL"
-          ? "（きょくが ありません。お手本を とうろくしてね）"
+          ? "（きょくが ありません）"
           : `（${activeFilterVol} のきょくは まだありません）`;
         select.appendChild(emptyOpt);
         refreshRefAudioPlayer();
@@ -532,6 +775,7 @@
       }
       refreshRefAudioPlayer();
       refreshSheetInfoBox();
+      loadSheetAndGuideContour();
     }
 
     document.getElementById("deleteSongBtn").addEventListener("click", () => {
@@ -563,7 +807,7 @@
         durationInput.value = "";
         return;
       }
-      const val = refDurations[getCurrentKey()];
+      const val = refDurations[getCurrentKey()] || refDurations[`${songId}_both`];
       durationInput.value = (val && val > 0) ? Math.round(val) : "";
     }
 
@@ -574,7 +818,8 @@
         saveJson(STORAGE_DURATIONS_KEY, refDurations);
         return inputVal;
       }
-      const saved = refDurations[getCurrentKey()];
+      const songId = document.getElementById("songSelect").value;
+      const saved = refDurations[getCurrentKey()] || refDurations[`${songId}_both`];
       return (saved && saved > 0) ? saved : null;
     }
 
@@ -618,6 +863,7 @@
 
     function stopRecordingTimerOnly() {
       isRecordingActive = false;
+      stopLivePitchVisualizer();
       if (timerInterval !== null) {
         clearInterval(timerInterval);
         timerInterval = null;
@@ -644,50 +890,14 @@
       recordedBlob = new Blob(audioChunks, { type: mime });
 
       document.getElementById("recStatus").textContent = "⏳ 演奏おわり！もうすぐ点数が出るよ...";
+      document.getElementById("pitchLiveLabel").textContent = "✨ さいてん中...";
       showBottomBar("waiting");
       setProgressPercent(82);
 
       clearTimeout(autoScoreTimeout);
       autoScoreTimeout = setTimeout(() => {
         runScoring(recordedBlob, `record.${ext}`);
-      }, 1200);
-    }
-
-    async function detectAudioDurationSec(file) {
-      const byAudioTag = await new Promise((resolve) => {
-        const audioUrl = URL.createObjectURL(file);
-        const tempAudio = new Audio();
-        tempAudio.preload = "metadata";
-        const cleanup = () => URL.revokeObjectURL(audioUrl);
-
-        tempAudio.onloadedmetadata = () => {
-          const d = tempAudio.duration;
-          cleanup();
-          resolve(d && isFinite(d) && d > 0 ? Math.round(d) : null);
-        };
-        tempAudio.onerror = () => {
-          cleanup();
-          resolve(null);
-        };
-        tempAudio.src = audioUrl;
-      });
-      if (byAudioTag) return byAudioTag;
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return null;
-      const ctx = new AudioCtx();
-      try {
-        const arrBuf = await file.arrayBuffer();
-        const audioBuf = await ctx.decodeAudioData(arrBuf);
-        if (audioBuf && isFinite(audioBuf.duration) && audioBuf.duration > 0) {
-          return Math.round(audioBuf.duration);
-        }
-        return null;
-      } catch {
-        return null;
-      } finally {
-        ctx.close().catch(() => {});
-      }
+      }, 1000);
     }
 
     async function parseJsonSafely(res) {
@@ -696,7 +906,7 @@
         return JSON.parse(text);
       } catch {
         return {
-          error: `サーバーエラー（HTTP ${res.status}）が起きました。無料プランのメモリ不足や処理タイムアウトの可能性があります。`
+          error: `サーバーエラー（HTTP ${res.status}）が起きました。`
         };
       }
     }
@@ -714,65 +924,6 @@
       });
     });
 
-    // お手本登録側の巻数ボタン
-    document.querySelectorAll(".vol-btn").forEach(btn => {
-      btn.addEventListener("click", () => {
-        lastSelectedVol = btn.dataset.vol;
-        localStorage.setItem(STORAGE_LAST_VOL_KEY, lastSelectedVol);
-
-        document.querySelectorAll(".vol-btn").forEach(b => {
-          b.className = "vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-sky-300 text-sky-800 hover:bg-sky-100";
-        });
-        btn.className = "vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-sky-200 border border-sky-400 text-sky-950 hover:bg-sky-300";
-
-        const titleInput = document.getElementById("refTitleInput");
-        const file = document.getElementById("refFile").files[0];
-        const base = titleInput.value.trim()
-          ? titleInput.value.trim()
-          : (file ? file.name.replace(/\.[^/.]+$/, "") : "");
-
-        if (base) {
-          titleInput.value = `${lastSelectedVol} ${stripExistingVolPrefix(base)}`;
-        }
-      });
-    });
-
-    // お手本ファイルを選んだとき
-    document.getElementById("refFile").addEventListener("change", async (e) => {
-      const file = e.target.files[0];
-      const hint = document.getElementById("refDurationHint");
-      if (!file) return;
-
-      const baseName = file.name.replace(/\.[^/.]+$/, "").trim();
-      const titleInput = document.getElementById("refTitleInput");
-      titleInput.value = buildTitleWithVol(baseName);
-      hint.textContent = "⏳ おてほんの長さをしらべています...";
-
-      if (localPreviewObjectUrl) {
-        URL.revokeObjectURL(localPreviewObjectUrl);
-      }
-      localPreviewObjectUrl = URL.createObjectURL(file);
-      refAudioPlayerEl.src = localPreviewObjectUrl;
-      refAudioPlayerEl.defaultPlaybackRate = currentPlaybackRate;
-      refAudioPlayerEl.playbackRate = currentPlaybackRate;
-      refAudioPlayerEl.load();
-      document.getElementById("refPlayerStatus").textContent = "選んだお手本ファイルを試聴できます（登録すると保存されます）。";
-
-      const sec = await detectAudioDurationSec(file);
-      if (sec && sec > 0) {
-        document.getElementById("refDurationInput").value = sec;
-        document.getElementById("refPlayerDuration").textContent = `長さ: ${formatTime(sec)}（${sec}びょう）`;
-        const songId = document.getElementById("songSelect").value;
-        if (songId) {
-          refDurations[getCurrentKey()] = sec;
-          saveJson(STORAGE_DURATIONS_KEY, refDurations);
-        }
-        hint.textContent = `✅ おてほんの長さ（約${formatTime(sec)} / ${sec}びょう）を読み込みました！`;
-      } else {
-        hint.textContent = "⚠️ 自動で読み取れなかったので、右のらんに びょうすう を手入力してね（空のままでもOK）";
-      }
-    });
-
     document.getElementById("refDurationInput").addEventListener("change", () => {
       if (document.getElementById("songSelect").value) {
         getTargetDurationSec();
@@ -783,6 +934,7 @@
       syncDurationInput();
       refreshRefAudioPlayer();
       refreshSheetInfoBox();
+      loadSheetAndGuideContour();
     });
 
     document.querySelectorAll(".part-btn").forEach(btn => {
@@ -792,75 +944,24 @@
           b.className = "part-btn py-3 rounded-2xl border-2 border-slate-200 font-bold bg-slate-50";
         });
         btn.className = "part-btn py-3 rounded-2xl border-2 border-amber-500 font-bold bg-amber-100 text-amber-800";
+
+        const badgeMap = {
+          right: "✋ みぎてモード（高音部）",
+          left: "🤚 ひだりてモード（低音部）",
+          both: "👐 りょうてモード"
+        };
+        document.getElementById("activePartBadge").textContent = badgeMap[selectedPart] || "👐 りょうてモード";
+
         syncDurationInput();
         refreshRefAudioPlayer();
+        loadSheetAndGuideContour();
       });
-    });
-
-    // お手本登録
-    document.getElementById("registerRefBtn").addEventListener("click", async () => {
-      const file = document.getElementById("refFile").files[0];
-      const status = document.getElementById("refStatus");
-      const titleInput = document.getElementById("refTitleInput");
-
-      if (!file) { status.textContent = "ファイルを選んでね！"; return; }
-
-      let titleToSave = titleInput.value.trim();
-      if (!titleToSave) {
-        titleToSave = buildTitleWithVol(file.name.replace(/\.[^/.]+$/, ""));
-        titleInput.value = titleToSave;
-      }
-
-      const detectedVol = detectVolFromTitle(titleToSave) || lastSelectedVol;
-      let existing = songCatalog.find(s => s.title === titleToSave);
-      if (!existing) {
-        existing = {
-          id: makeUniqueSongId(titleToSave),
-          title: titleToSave,
-          vol: detectedVol
-        };
-        songCatalog.push(existing);
-        saveJson(STORAGE_SONGS_KEY, songCatalog);
-      }
-
-      if (activeFilterVol !== "ALL" && activeFilterVol !== detectedVol) {
-        activeFilterVol = detectedVol || "ALL";
-        document.querySelectorAll(".filter-vol-btn").forEach(b => {
-          const isMatch = b.dataset.filterVol === activeFilterVol;
-          b.className = isMatch
-            ? "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-500 text-white"
-            : "filter-vol-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-amber-100 border border-amber-300 text-amber-900 hover:bg-amber-200";
-        });
-      }
-
-      renderSongSelect(existing.id);
-
-      const inputSec = parseFloat(document.getElementById("refDurationInput").value);
-      if (!isNaN(inputSec) && inputSec > 0) {
-        refDurations[`${existing.id}_${selectedPart}`] = inputSec;
-        saveJson(STORAGE_DURATIONS_KEY, refDurations);
-      }
-      syncDurationInput();
-
-      status.textContent = "とうろく中...";
-      const fd = new FormData();
-      fd.append("audio", file);
-      fd.append("song_id", existing.id);
-      fd.append("part", selectedPart);
-      fd.append("title", titleToSave);
-
-      const res = await fetch("/api/register_ref", { method: "POST", body: fd });
-      const data = await parseJsonSafely(res);
-      status.textContent = data.message || data.error;
-      if (!data.error) {
-        refreshRefAudioPlayer();
-      }
     });
 
     async function runScoring(audioToSend, fileName = "record.webm") {
       const selectedSongId = document.getElementById("songSelect").value;
       if (!selectedSongId) {
-        alert("この巻数には まだ きょくが ないよ！「すべて」や「Vol.3」を えらんでね！");
+        alert("きょくを えらんでね！");
         return;
       }
       if (!audioToSend) {
@@ -874,10 +975,12 @@
       setProgressPercent(92);
 
       try {
+        const expectedSec = getTargetDurationSec() || 0;
         const fd = new FormData();
         fd.append("audio", audioToSend, fileName);
         fd.append("song_id", selectedSongId);
         fd.append("part", selectedPart);
+        fd.append("expected_sec", String(expectedSec));
 
         const res = await fetch("/api/score", { method: "POST", body: fd });
         const data = await parseJsonSafely(res);
@@ -885,6 +988,11 @@
           showBottomBar("error");
           alert(data.error);
           return;
+        }
+
+        if (Array.isArray(data.user_contour)) {
+          userLiveContour = data.user_contour;
+          drawPitchBars();
         }
 
         document.getElementById("resultBox").classList.remove("hidden");
@@ -904,6 +1012,7 @@
           ul.appendChild(li);
         });
 
+        document.getElementById("pitchLiveLabel").textContent = `🎉 けっか: ${data.rank}（${data.total_score}点）`;
         showBottomBar("done");
         document.getElementById("resultBox").scrollIntoView({ behavior: "smooth" });
       } catch (err) {
@@ -915,58 +1024,106 @@
       }
     }
 
+    // ==========================================
+    // 3 → 2 → 1 カウントダウン後の録音スタート
+    // ==========================================
+    function runCountdownThenStart(stream) {
+      const overlay = document.getElementById("countdownOverlay");
+      const numEl = document.getElementById("countdownNumber");
+      const subEl = document.getElementById("countdownSubText");
+
+      let count = 3;
+      overlay.classList.remove("hidden");
+      numEl.textContent = String(count);
+      numEl.classList.remove("countdown-pop");
+      void numEl.offsetWidth;
+      numEl.classList.add("countdown-pop");
+      subEl.textContent = "3・2・1 のあと ろくおんスタート！";
+
+      clearInterval(countdownInterval);
+      countdownInterval = setInterval(() => {
+        count -= 1;
+        if (count > 0) {
+          numEl.textContent = String(count);
+          numEl.classList.remove("countdown-pop");
+          void numEl.offsetWidth;
+          numEl.classList.add("countdown-pop");
+        } else {
+          clearInterval(countdownInterval);
+          countdownInterval = null;
+          overlay.classList.add("hidden");
+          beginActualRecording(stream);
+        }
+      }, 950);
+    }
+
+    document.getElementById("cancelCountdownBtn").addEventListener("click", () => {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+      document.getElementById("countdownOverlay").classList.add("hidden");
+      releaseMicStream();
+      document.getElementById("recStatus").textContent = "キャンセルしました";
+    });
+
+    function beginActualRecording(stream) {
+      const targetDuration = document.getElementById("songSelect").value ? getTargetDurationSec() : null;
+      activeMicStream = stream;
+      mediaRecorder = new MediaRecorder(stream);
+      audioChunks = [];
+      elapsedSeconds = 0;
+      isRecordingActive = true;
+
+      updateTimerDisplay(0, targetDuration);
+      setProgressPercent(2);
+      showBottomBar("recording");
+      startLivePitchVisualizer(stream, targetDuration);
+
+      let finalized = false;
+      const safeFinalizeOnce = () => {
+        if (finalized) return;
+        finalized = true;
+        finalizeRecordingAndScheduleScore();
+      };
+
+      mediaRecorder.ondataavailable = e => {
+        if (e.data && e.data.size > 0) {
+          audioChunks.push(e.data);
+        }
+      };
+      mediaRecorder.onstop = () => {
+        safeFinalizeOnce();
+      };
+
+      mediaRecorder.start(250);
+      timerInterval = setInterval(() => {
+        if (!isRecordingActive) return;
+        elapsedSeconds += 1;
+        updateTimerDisplay(elapsedSeconds, targetDuration);
+
+        if (targetDuration && targetDuration > 0) {
+          const pct = (elapsedSeconds / targetDuration) * 80;
+          setProgressPercent(Math.min(80, pct));
+        } else {
+          setProgressPercent(Math.min(75, 8 + elapsedSeconds * 2));
+        }
+      }, 1000);
+
+      document.getElementById("recStartBtn").disabled = true;
+      document.getElementById("recStopBtn").disabled = false;
+      document.getElementById("recStopBtn").className = "flex-1 py-3.5 bg-slate-700 text-white font-bold rounded-2xl shadow";
+      document.getElementById("recStatus").textContent = "🔴 ろくおん中... ピアノをひいてね！";
+    }
+
     document.getElementById("recStartBtn").addEventListener("click", async () => {
       try {
         clearTimeout(autoScoreTimeout);
+        clearInterval(countdownInterval);
         stopRecordingTimerOnly();
         releaseMicStream();
 
-        const targetDuration = document.getElementById("songSelect").value ? getTargetDurationSec() : null;
+        // 先にマイク許可を取ってから 3・2・1 カウントダウンを開始
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        activeMicStream = stream;
-        mediaRecorder = new MediaRecorder(stream);
-        audioChunks = [];
-        elapsedSeconds = 0;
-        isRecordingActive = true;
-
-        updateTimerDisplay(0, targetDuration);
-        setProgressPercent(2);
-        showBottomBar("recording");
-
-        let finalized = false;
-        const safeFinalizeOnce = () => {
-          if (finalized) return;
-          finalized = true;
-          finalizeRecordingAndScheduleScore();
-        };
-
-        mediaRecorder.ondataavailable = e => {
-          if (e.data && e.data.size > 0) {
-            audioChunks.push(e.data);
-          }
-        };
-        mediaRecorder.onstop = () => {
-          safeFinalizeOnce();
-        };
-
-        mediaRecorder.start(250);
-        timerInterval = setInterval(() => {
-          if (!isRecordingActive) return;
-          elapsedSeconds += 1;
-          updateTimerDisplay(elapsedSeconds, targetDuration);
-
-          if (targetDuration && targetDuration > 0) {
-            const pct = (elapsedSeconds / targetDuration) * 80;
-            setProgressPercent(Math.min(80, pct));
-          } else {
-            setProgressPercent(Math.min(75, 8 + elapsedSeconds * 2));
-          }
-        }, 1000);
-
-        document.getElementById("recStartBtn").disabled = true;
-        document.getElementById("recStopBtn").disabled = false;
-        document.getElementById("recStopBtn").className = "flex-1 py-3 bg-slate-700 text-white font-bold rounded-2xl shadow";
-        document.getElementById("recStatus").textContent = "🔴 ろくおん中... ピアノをひいてね！";
+        runCountdownThenStart(stream);
       } catch (e) {
         stopRecordingTimerOnly();
         releaseMicStream();
@@ -979,7 +1136,7 @@
 
       document.getElementById("recStartBtn").disabled = false;
       document.getElementById("recStopBtn").disabled = true;
-      document.getElementById("recStopBtn").className = "flex-1 py-3 bg-slate-300 text-white font-bold rounded-2xl";
+      document.getElementById("recStopBtn").className = "flex-1 py-3.5 bg-slate-300 text-white font-bold rounded-2xl";
       document.getElementById("recStatus").textContent = "⏳ 録音をとめています...";
 
       try {
@@ -1008,6 +1165,7 @@
 
     renderSongSelect();
     syncDurationInput();
+    drawPitchBars();
 
     async function loadServerSongs() {
       try {
@@ -1031,8 +1189,8 @@
               sheet_file: s.sheet_file || ""
             });
             changed = true;
-          } else if (s.sheet_file && songCatalog[idx].sheet_file !== s.sheet_file) {
-            songCatalog[idx].sheet_file = s.sheet_file;
+          } else if ((s.sheet_file || "") !== (songCatalog[idx].sheet_file || "")) {
+            songCatalog[idx].sheet_file = s.sheet_file || "";
             changed = true;
           }
         });
@@ -1043,6 +1201,7 @@
           syncDurationInput();
         } else {
           refreshSheetInfoBox();
+          loadSheetAndGuideContour();
         }
       } catch {
         // 通信エラー時は既存のリストを維持
