@@ -130,7 +130,7 @@
       <div>
         <label for="refDurationInput" class="block font-bold text-slate-700 mb-1">⏱️ えんそうの めやす（びょう）</label>
         <div class="flex items-center gap-2">
-          <input type="number" id="refDurationInput" min="1" max="1200" placeholder="例：60（楽譜やお手本から自動設定）"
+          <input type="number" id="refDurationInput" min="1" max="1200" placeholder="例：60（速さに合わせて自動計算）"
                  class="w-full p-2.5 rounded-2xl border-2 border-amber-200 bg-white font-bold text-slate-700" />
           <span class="font-bold text-slate-600 shrink-0">びょう</span>
         </div>
@@ -230,6 +230,7 @@
     let selectedPart = "both";
     let activeFilterVol = "ALL";
     let currentPlaybackRate = 1.0;
+    let baseDurationSecByKey = {};
     let recordedBlob = null;
     let mediaRecorder = null;
     let activeMicStream = null;
@@ -296,6 +297,55 @@
     function getCurrentKey() {
       const songId = document.getElementById("songSelect").value || "sample1";
       return `${songId}_${selectedPart}`;
+    }
+
+    function getBaseDurationForCurrent() {
+      const key = getCurrentKey();
+      const songId = document.getElementById("songSelect").value || "sample1";
+      return (
+        baseDurationSecByKey[key] ||
+        baseDurationSecByKey[`${songId}_both`] ||
+        refDurations[key] ||
+        refDurations[`${songId}_both`] ||
+        null
+      );
+    }
+
+    function setBaseDurationForCurrent(sec1x) {
+      if (!sec1x || !isFinite(sec1x) || sec1x <= 0) return;
+      const rounded1x = Math.round(sec1x);
+      const key = getCurrentKey();
+      baseDurationSecByKey[key] = rounded1x;
+      refDurations[key] = rounded1x;
+      saveJson(STORAGE_DURATIONS_KEY, refDurations);
+    }
+
+    function getScaledDurationSec(rate = currentPlaybackRate) {
+      const baseSec = getBaseDurationForCurrent();
+      if (!baseSec || baseSec <= 0) return null;
+      const safeRate = (rate && rate > 0) ? rate : 1.0;
+      return Math.max(1, Math.round(baseSec / safeRate));
+    }
+
+    function syncDurationAndBadgeByRate() {
+      const scaledSec = getScaledDurationSec(currentPlaybackRate);
+      const durBadge = document.getElementById("refPlayerDuration");
+      const inputEl = document.getElementById("refDurationInput");
+
+      if (scaledSec && scaledSec > 0) {
+        durBadge.textContent = `長さ: ${formatTime(scaledSec)}（${scaledSec}びょう / ${currentPlaybackRate}倍）`;
+        inputEl.value = scaledSec;
+      } else {
+        const songId = document.getElementById("songSelect").value;
+        const currentSong = songCatalog.find(s => s.id === songId);
+        if (!songId) {
+          durBadge.textContent = "";
+        } else if (currentSong && currentSong.has_audio === false) {
+          durBadge.textContent = `楽譜のみモード（${currentPlaybackRate}倍）`;
+        } else {
+          durBadge.textContent = `${currentPlaybackRate}倍`;
+        }
+      }
     }
 
     function formatTime(sec) {
@@ -442,12 +492,8 @@
           guideContour = data.guide_contour;
         }
         if (data.duration_sec && data.duration_sec > 0) {
-          const inputEl = document.getElementById("refDurationInput");
-          if (!inputEl.value) {
-            inputEl.value = Math.round(data.duration_sec);
-            refDurations[getCurrentKey()] = Math.round(data.duration_sec);
-            saveJson(STORAGE_DURATIONS_KEY, refDurations);
-          }
+          setBaseDurationForCurrent(data.duration_sec);
+          syncDurationAndBadgeByRate();
         }
         if (data.sheet && data.sheet.has_sheet) {
           badgeEl.classList.remove("hidden");
@@ -656,6 +702,8 @@
           ? "speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-lime-600 text-white border border-lime-600"
           : "speed-btn px-2.5 py-1 text-xs font-bold rounded-lg bg-white border border-lime-400 text-lime-900 hover:bg-lime-100";
       });
+
+      syncDurationAndBadgeByRate();
     }
 
     document.querySelectorAll(".speed-btn").forEach(btn => {
@@ -686,7 +734,7 @@
       if (currentSong && currentSong.has_audio === false) {
         refAudioPlayerEl.removeAttribute("src");
         refAudioPlayerEl.load();
-        durBadge.textContent = "楽譜のみモード";
+        syncDurationAndBadgeByRate();
         statusEl.textContent = "🎼 お手本音源はありません（楽譜を見ながらそのまま録音・採点できます）。";
         return;
       }
@@ -696,29 +744,25 @@
       refAudioPlayerEl.defaultPlaybackRate = currentPlaybackRate;
       refAudioPlayerEl.playbackRate = currentPlaybackRate;
       refAudioPlayerEl.load();
-      durBadge.textContent = "";
+      syncDurationAndBadgeByRate();
       statusEl.textContent = "再生ボタンを押して、速さ・テンポを確認してね！";
     }
 
     refAudioPlayerEl.addEventListener("loadedmetadata", () => {
       refAudioPlayerEl.playbackRate = currentPlaybackRate;
       const d = refAudioPlayerEl.duration;
-      const durBadge = document.getElementById("refPlayerDuration");
       if (d && isFinite(d) && d > 0) {
-        const sec = Math.round(d);
-        durBadge.textContent = `長さ: ${formatTime(sec)}（${sec}びょう）`;
-        const inputEl = document.getElementById("refDurationInput");
+        const sec1x = Math.round(d);
         if (document.getElementById("songSelect").value) {
-          inputEl.value = sec;
-          refDurations[getCurrentKey()] = sec;
-          saveJson(STORAGE_DURATIONS_KEY, refDurations);
+          setBaseDurationForCurrent(sec1x);
+          syncDurationAndBadgeByRate();
         }
       }
     });
 
     refAudioPlayerEl.addEventListener("error", () => {
       if (!refAudioPlayerEl.getAttribute("src")) return;
-      document.getElementById("refPlayerDuration").textContent = "楽譜のみモード";
+      syncDurationAndBadgeByRate();
       document.getElementById("refPlayerStatus").textContent = "🎼 お手本音源はありません（楽譜からそのまま録音・採点できます）。";
     });
 
@@ -790,22 +834,23 @@
       const durationInput = document.getElementById("refDurationInput");
       if (!songId) {
         durationInput.value = "";
+        syncDurationAndBadgeByRate();
         return;
       }
-      const val = refDurations[getCurrentKey()] || refDurations[`${songId}_both`];
-      durationInput.value = (val && val > 0) ? Math.round(val) : "";
+      const scaledSec = getScaledDurationSec(currentPlaybackRate);
+      durationInput.value = (scaledSec && scaledSec > 0) ? scaledSec : "";
+      syncDurationAndBadgeByRate();
     }
 
     function getTargetDurationSec() {
       const inputVal = parseFloat(document.getElementById("refDurationInput").value);
       if (!isNaN(inputVal) && inputVal > 0) {
-        refDurations[getCurrentKey()] = inputVal;
-        saveJson(STORAGE_DURATIONS_KEY, refDurations);
-        return inputVal;
+        const safeRate = (currentPlaybackRate && currentPlaybackRate > 0) ? currentPlaybackRate : 1.0;
+        setBaseDurationForCurrent(inputVal * safeRate);
+        return Math.round(inputVal);
       }
-      const songId = document.getElementById("songSelect").value;
-      const saved = refDurations[getCurrentKey()] || refDurations[`${songId}_both`];
-      return (saved && saved > 0) ? saved : null;
+      const scaledSec = getScaledDurationSec(currentPlaybackRate);
+      return (scaledSec && scaledSec > 0) ? scaledSec : null;
     }
 
     function updateTimerDisplay(currentSec, targetSec) {
@@ -911,6 +956,7 @@
     document.getElementById("refDurationInput").addEventListener("change", () => {
       if (document.getElementById("songSelect").value) {
         getTargetDurationSec();
+        syncDurationAndBadgeByRate();
       }
     });
 
