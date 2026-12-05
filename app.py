@@ -902,3 +902,22 @@ def api_score():
                 contour, page_count=max(1, extracted["page_count"])
             )
             result = evaluate_performance_from_data(
+                sheet_ref_data, tmp_input, part, expected_total_sec=expected_sec
+            )
+            return jsonify(result)
+
+        fallback = REF_DIR / "sample1_both.json"
+        if fallback.exists():
+            result = evaluate_performance(fallback, tmp_input, part, expected_total_sec=expected_sec)
+            return jsonify(result)
+
+        return jsonify({"error": "お手本データ・楽譜データが見つかりません"}), 404
+    except Exception as e:
+        return jsonify({"error": f"解析エラー: {str(e)}"}), 500
+    finally:
+        if os.path.exists(tmp_input):
+            os.remove(tmp_input)
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)
