@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import fitz  # PyMuPDF
 from flask import Flask, jsonify, render_template, request, send_file
 import numpy as np
 from scipy.io import wavfile
@@ -22,7 +23,7 @@ SHEETS_DIR.mkdir(exist_ok=True)
 
 AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".ogg", ".flac"}
 SHEET_EXTS = {".pdf", ".png", ".jpg", ".jpeg"}
-MAX_ANALYZE_SEC = 60.0
+MAX_ANALYZE_SEC = 180.0
 TARGET_SR = 11025
 N_FFT = 2048
 HOP_LENGTH = 1024
@@ -73,14 +74,23 @@ def load_audio_mono(audio_path: str):
             os.remove(converted)
 
 
-def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray) -> np.ndarray:
-    """STFT振幅スペクトルから12音階（C〜B）のクロマ特徴量を作る"""
+def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray, part: str = "both") -> np.ndarray:
+    """STFT振幅スペクトルから12音階（C〜B）のクロマ特徴量を作る（パート別帯域重み付け対応）"""
     chroma = np.zeros((12, mag.shape[1]), dtype=np.float32)
     valid = (freqs >= 65.41) & (freqs <= 4186.01)
     if not np.any(valid):
         return chroma
     f_valid = freqs[valid]
     m_valid = np.sqrt(np.maximum(mag[valid], 0.0))
+
+    # 右手は中央ド(261.6Hz)より上を重視、左手は中央ド付近以下を重視
+    if part == "right":
+        weights = np.where(f_valid >= 246.94, 1.0, 0.25).astype(np.float32)[:, None]
+        m_valid = m_valid * weights
+    elif part == "left":
+        weights = np.where(f_valid <= 329.63, 1.0, 0.25).astype(np.float32)[:, None]
+        m_valid = m_valid * weights
+
     midi = 69.0 + 12.0 * np.log2(f_valid / 440.0)
     pitch_class = np.mod(np.round(midi).astype(int), 12)
     for pc in range(12):
@@ -91,22 +101,65 @@ def compute_chroma_12(mag: np.ndarray, freqs: np.ndarray) -> np.ndarray:
     return chroma / norms
 
 
-def extract_features(audio_path: str, hop_length: int = HOP_LENGTH):
+def compute_melody_contour(mag: np.ndarray, freqs: np.ndarray, rms: np.ndarray, part: str = "both", num_bins: int = 96):
+    """カラオケ精密採点バー表示用の音高推移（MIDIノート番号配列）を生成"""
+    if part == "right":
+        low_f, high_f = 246.94, 2093.0
+    elif part == "left":
+        low_f, high_f = 65.41, 392.0
+    else:
+        low_f, high_f = 98.0, 1760.0
+
+    valid = (freqs >= low_f) & (freqs <= high_f)
+    if not np.any(valid) or mag.shape[1] == 0:
+        return [None] * num_bins
+
+    f_sub = freqs[valid]
+    m_sub = mag[valid]
+    peak_idx = np.argmax(m_sub, axis=0)
+    peak_freqs = f_sub[peak_idx]
+    midi_frames = np.round(69.0 + 12.0 * np.log2(np.maximum(peak_freqs, 1.0) / 440.0)).astype(int)
+
+    rms_thresh = float(np.percentile(rms, 20)) if rms.size > 0 else 0.0
+    n_frames = len(midi_frames)
+    edges = np.linspace(0, n_frames, num_bins + 1).astype(int)
+    contour = []
+    for i in range(num_bins):
+        s, e = edges[i], max(edges[i] + 1, edges[i + 1])
+        seg_rms = rms[s:e]
+        if seg_rms.size == 0 or float(np.mean(seg_rms)) <= max(1e-5, rms_thresh):
+            contour.append(None)
+        else:
+            seg_midi = midi_frames[s:e]
+            vals, counts = np.unique(seg_midi, return_counts=True)
+            contour.append(int(vals[np.argmax(counts)]))
+    return contour
+
+
+def extract_features(audio_path: str, hop_length: int = HOP_LENGTH, part: str = "both"):
     y, sr = load_audio_mono(audio_path)
     if y.size == 0:
         raise ValueError("音声データが空でした")
 
+    raw_duration_sec = float(y.size) / max(1, sr)
     abs_y = np.abs(y)
     peak = float(np.max(abs_y))
+    active_duration_sec = 0.0
+
     if peak > 1e-6:
-        y = y / peak
-        abs_y = np.abs(y)
-        active = np.where(abs_y > 0.02)[0]
+        y_norm = y / peak
+        abs_norm = np.abs(y_norm)
+        active = np.where(abs_norm > 0.025)[0]
         if active.size > 0:
-            start = max(0, int(active[0]) - int(0.2 * sr))
-            end = min(y.size, int(active[-1]) + int(0.2 * sr))
+            start = max(0, int(active[0]) - int(0.15 * sr))
+            end = min(y_norm.size, int(active[-1]) + int(0.15 * sr))
+            active_duration_sec = float(max(0, end - start)) / max(1, sr)
             if end > start:
-                y = y[start:end]
+                y = y_norm[start:end]
+            else:
+                y = y_norm
+        else:
+            y = y_norm
 
     duration_sec = float(y.size) / max(1, sr)
     noverlap = max(0, N_FFT - hop_length)
@@ -114,23 +167,29 @@ def extract_features(audio_path: str, hop_length: int = HOP_LENGTH):
         y, fs=sr, nperseg=N_FFT, noverlap=noverlap, boundary=None
     )
     mag = np.abs(zxx).astype(np.float32)
-    chroma_norm = compute_chroma_12(mag, freqs)
+    chroma_norm = compute_chroma_12(mag, freqs, part=part)
     rms = np.sqrt(np.mean(mag ** 2, axis=0)).astype(np.float32)
+    contour = compute_melody_contour(mag, freqs, rms, part=part, num_bins=96)
 
     del y, abs_y, zxx, mag
     gc.collect()
-    return chroma_norm, rms, duration_sec, sr
+    return chroma_norm, rms, duration_sec, active_duration_sec, raw_duration_sec, contour, sr
 
 
-def build_ref_json_from_audio(audio_path: Path, out_json_path: Path):
-    chroma_norm, rms, duration_sec, sr = extract_features(str(audio_path))
+def build_ref_json_from_audio(audio_path: Path, out_json_path: Path, part: str = "both"):
+    chroma_norm, rms, duration_sec, active_duration_sec, raw_duration_sec, contour, sr = extract_features(
+        str(audio_path), part=part
+    )
     out_data = {
         "sr": sr,
         "hop_length": HOP_LENGTH,
         "duration_sec": round(duration_sec, 2),
+        "active_duration_sec": round(active_duration_sec or duration_sec, 2),
+        "raw_duration_sec": round(raw_duration_sec, 2),
         "num_frames": int(chroma_norm.shape[1]),
         "chroma": np.round(chroma_norm, 3).tolist(),
         "rms": np.round(rms, 3).tolist(),
+        "contour": contour,
     }
     out_json_path.write_text(
         json.dumps(out_data, ensure_ascii=False), encoding="utf-8"
@@ -138,6 +197,131 @@ def build_ref_json_from_audio(audio_path: Path, out_json_path: Path):
     del chroma_norm, rms
     gc.collect()
     return out_data
+
+
+def extract_sheet_tracks(pdf_path: Path):
+    """
+    楽譜PDFのベクター描画（五線・符頭）を解析して
+    右手（高音部譜表）と左手（低音部譜表）の音符データを抽出する。
+    """
+    right_notes = []
+    left_notes = []
+    page_count = 0
+
+    try:
+        doc = fitz.open(str(pdf_path))
+        page_count = len(doc)
+        total_steps = 96
+        step_cursor = 0
+
+        for page_idx in range(page_count):
+            page = doc[page_idx]
+            drawings = page.get_drawings()
+            h_lines = []
+            note_heads = []
+
+            for d in drawings:
+                rect = d.get("rect")
+                if not rect:
+                    continue
+                w = rect.width
+                h = rect.height
+                # 横長の線（五線の候補）
+                if w > 80 and h <= 2.5:
+                    h_lines.append(round((rect.y0 + rect.y1) * 0.5, 1))
+                # 楕円・小さな塗りつぶし矩形（符頭の候補）
+                elif 3.0 <= w <= 14.0 and 2.5 <= h <= 11.0 and 0.6 <= (w / max(0.1, h)) <= 2.4:
+                    note_heads.append(((rect.x0 + rect.x1) * 0.5, (rect.y0 + rect.y1) * 0.5))
+
+            if not h_lines:
+                continue
+
+            # Y座標で近い五線をクラスタリングして譜表（大譜表の上段=右手 / 下段=左手）を特定
+            h_lines_sorted = sorted(set(h_lines))
+            staves = []
+            cur_group = [h_lines_sorted[0]]
+            for y_val in h_lines_sorted[1:]:
+                if y_val - cur_group[-1] <= 14.0:
+                    cur_group.append(y_val)
+                else:
+                    if len(cur_group) >= 4:
+                        staves.append((min(cur_group), max(cur_group)))
+                    cur_group = [y_val]
+            if len(cur_group) >= 4:
+                staves.append((min(cur_group), max(cur_group)))
+
+            if not staves:
+                continue
+
+            # 大譜表（2段セット）ごとに分類
+            systems = []
+            i = 0
+            while i < len(staves):
+                if i + 1 < len(staves) and (staves[i + 1][0] - staves[i][1]) < 95.0:
+                    systems.append((staves[i], staves[i + 1]))
+                    i += 2
+                else:
+                    systems.append((staves[i], None))
+                    i += 1
+
+            page_width = max(1.0, page.rect.width)
+            for sys_idx, (top_staff, bot_staff) in enumerate(systems):
+                top_mid = (top_staff[0] + top_staff[1]) * 0.5
+                top_h = max(8.0, top_staff[1] - top_staff[0])
+                bot_mid = ((bot_staff[0] + bot_staff[1]) * 0.5) if bot_staff else (top_staff[1] + 55.0)
+                bot_h = max(8.0, (bot_staff[1] - bot_staff[0])) if bot_staff else top_h
+
+                sys_y_min = top_staff[0] - 24.0
+                sys_y_max = (bot_staff[1] + 24.0) if bot_staff else (top_staff[1] + 45.0)
+
+                for nx, ny in note_heads:
+                    if not (sys_y_min <= ny <= sys_y_max):
+                        continue
+                    x_norm = min(0.999, max(0.0, nx / page_width))
+                    # ページと段に応じた進行位置（0〜95）
+                    global_progress = (
+                        (page_idx + (sys_idx + x_norm) / max(1, len(systems)))
+                        / max(1, page_count)
+                    )
+                    slot = min(total_steps - 1, max(0, int(global_progress * total_steps)))
+
+                    if bot_staff is None or abs(ny - top_mid) <= abs(ny - bot_mid):
+                        # ト音記号側（中央B4=71を中心にY位置から音高を推定）
+                        rel = (top_mid - ny) / (top_h / 8.0)
+                        midi = int(np.clip(round(71 + rel * 1.75), 55, 88))
+                        right_notes.append((slot, midi))
+                    else:
+                        # ヘ音記号側（D3=50を中心にY位置から音高を推定）
+                        rel = (bot_mid - ny) / (bot_h / 8.0)
+                        midi = int(np.clip(round(50 + rel * 1.75), 36, 65))
+                        left_notes.append((slot, midi))
+
+        doc.close()
+    except Exception:
+        pass
+
+    def build_slot_array(pairs, fallback_base):
+        arr = [None] * 96
+        by_slot = {}
+        for s, m in pairs:
+            by_slot.setdefault(s, []).append(m)
+        for s, vals in by_slot.items():
+            # 右手は最高音（メロディ）、左手は最低音（ベース）を代表値にする
+            arr[s] = max(vals) if fallback_base >= 65 else min(vals)
+        return arr
+
+    r_arr = build_slot_array(right_notes, 72)
+    l_arr = build_slot_array(left_notes, 48)
+    has_vector_notes = any(x is not None for x in r_arr) or any(x is not None for x in l_arr)
+
+    return {
+        "page_count": page_count,
+        "has_vector_notes": has_vector_notes,
+        "right_note_count": len(right_notes),
+        "left_note_count": len(left_notes),
+        "right_contour": r_arr,
+        "left_contour": l_arr,
+    }
 
 
 def make_song_id(stem: str) -> str:
@@ -152,6 +336,12 @@ def detect_vol(text: str) -> str:
 
 def strip_vol_prefix(text: str) -> str:
     return re.sub(r"^\[(?:Vol\.?\s*\d+|第?\s*\d+\s*巻)\]\s*", "", text, flags=re.IGNORECASE).strip()
+
+
+def normalize_match_key(text: str) -> str:
+    s = strip_vol_prefix(text).lower()
+    s = s.replace("騎士", "騎手")
+    return re.sub(r"[^a-z0-9ぁ-んァ-ヶ一-龠]+", "", s)
 
 
 def discover_repo_sheets():
@@ -173,6 +363,7 @@ def discover_repo_sheets():
             sheets.append({
                 "stem": stem,
                 "clean_stem": strip_vol_prefix(stem),
+                "norm_key": normalize_match_key(stem),
                 "song_id": make_song_id(stem),
                 "filename": p.name,
                 "path": p,
@@ -187,11 +378,32 @@ def match_sheet_for_song(song_id: str, stem: str = ""):
     for s in sheets:
         if s["song_id"] == song_id:
             return s
-    clean_target = strip_vol_prefix(stem).lower()
-    if clean_target:
+
+    target_norm = normalize_match_key(stem)
+    if target_norm:
         for s in sheets:
-            if s["clean_stem"].lower() == clean_target:
+            if s["norm_key"] == target_norm:
                 return s
+        for s in sheets:
+            if s["norm_key"] and (s["norm_key"] in target_norm or target_norm in s["norm_key"]):
+                return s
+
+    tokens = [
+        t for t in re.findall(r"[a-z0-9]+|[ぁ-んァ-ヶ一-龠]{2,}", strip_vol_prefix(stem).lower())
+        if t not in {"op", "no", "第", "章", "より"}
+    ]
+    if tokens:
+        best = None
+        best_score = 0
+        for s in sheets:
+            s_lower = s["clean_stem"].lower()
+            score = sum(1 for tok in tokens if tok in s_lower)
+            if score > best_score:
+                best_score = score
+                best = s
+        if best and best_score >= 2:
+            return best
+
     return None
 
 
@@ -315,30 +527,59 @@ def simple_alignment_similarity(ref_chroma: np.ndarray, user_chroma: np.ndarray,
     return avg_sim, rhythm_err
 
 
-def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
+def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str, expected_total_sec: float = 0.0):
     with open(ref_json_path, encoding="utf-8") as f:
         ref_data = json.load(f)
 
     ref_chroma = np.array(ref_data["chroma"], dtype=np.float32)
-    ref_duration = max(1.0, float(ref_data["duration_sec"]))
+    ref_active_dur = max(1.0, float(ref_data.get("active_duration_sec") or ref_data["duration_sec"]))
+    ref_raw_dur = max(ref_active_dur, float(ref_data.get("raw_duration_sec") or ref_active_dur))
+    target_song_sec = max(expected_total_sec, ref_raw_dur * 0.92, ref_active_dur)
     hop_length = int(ref_data.get("hop_length", HOP_LENGTH))
     del ref_data
 
-    user_chroma, user_rms, user_duration, _ = extract_features(
-        user_audio_path, hop_length=hop_length
+    user_chroma, user_rms, user_duration, user_active_dur, user_raw_dur, user_contour, _ = extract_features(
+        user_audio_path, hop_length=hop_length, part=part
     )
 
-    completion_ratio = min(1.0, user_duration / max(0.1, ref_duration * 0.80))
-    completion_score = round(20 * completion_ratio)
+    # 1. 実際に音が出ている時間（無音カット後）と曲全体の長さの比率で「最後まで弾いたか」を厳密に判定
+    effective_played_sec = user_active_dur if user_active_dur > 0 else user_duration
+    length_ratio = min(1.0, effective_played_sec / max(1.0, target_song_sec * 0.88))
+
+    # 2. 録音時間に対して後半までしっかり音が鳴っているかもチェック（無音放置対策）
+    if user_rms.size > 4:
+        rms_peak = float(np.max(user_rms))
+        active_frames = np.where(user_rms > max(1e-5, rms_peak * 0.08))[0]
+        if active_frames.size > 0:
+            active_span_ratio = float(active_frames[-1] - active_frames[0] + 1) / float(user_rms.size)
+            sound_density = float(active_frames.size) / float(user_rms.size)
+        else:
+            active_span_ratio = 0.0
+            sound_density = 0.0
+    else:
+        active_span_ratio = 0.0
+        sound_density = 0.0
+
+    # 途中終了時は明確に減点（例：半分で止めたら 10〜11点 / 20点）
+    completion_ratio = min(1.0, length_ratio * (0.75 + 0.25 * min(1.0, active_span_ratio * 1.15)))
+    if sound_density < 0.12:
+        completion_ratio *= 0.4
+    completion_score = max(0, min(20, round(20 * completion_ratio)))
+
+    # 途中までしか弾いていない場合、音程・リズムも「曲全体に対する達成度」を加味して過大評価を防ぐ
+    coverage_factor = min(1.0, 0.45 + 0.55 * length_ratio)
 
     avg_sim, rhythm_err = simple_alignment_similarity(ref_chroma, user_chroma, user_rms)
-    pitch_score = max(0, min(50, round(50 * ((avg_sim - 0.12) / (0.75 - 0.12)))))
-    rhythm_score = max(0, min(30, round(30 * (1.0 - rhythm_err * 1.4))))
+    raw_pitch = 50 * ((avg_sim - 0.12) / (0.75 - 0.12))
+    pitch_score = max(0, min(50, round(raw_pitch * coverage_factor)))
+
+    raw_rhythm = 30 * (1.0 - rhythm_err * 1.4)
+    rhythm_score = max(0, min(30, round(raw_rhythm * coverage_factor)))
 
     total_score = pitch_score + rhythm_score + completion_score
 
     # SS〜C の5段階評価
-    if total_score >= 95:
+    if total_score >= 95 and completion_score >= 18:
         rank, stars = "SS", 5
     elif total_score >= 85:
         rank, stars = "S", 4
@@ -362,14 +603,12 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
         (
             "リズムが バッチリ そろっていたね！"
             if rhythm_score >= 20
-            else (
-                "とちゅうで 止まったり 速くなったりしないように ひいてみよう！"
-            )
+            else "とちゅうで 止まったり 速くなったりしないように ひいてみよう！"
         ),
         (
             "さいごまで よく がんばったね！"
-            if completion_score >= 16
-            else "とちゅうまで じょうずに ひけたよ！次は さいごまで ちょうせん！"
+            if completion_score >= 18
+            else f"とちゅうまで じょうずに ひけたよ！（えんそう時間 約{int(round(effective_played_sec))}びょう / 目安 {int(round(target_song_sec))}びょう）次は さいごまで ちょうせん！"
         ),
     ]
 
@@ -385,6 +624,7 @@ def evaluate_performance(ref_json_path: Path, user_audio_path: str, part: str):
             "rhythm_30": rhythm_score,
             "completion_20": completion_score,
         },
+        "user_contour": user_contour,
         "comments": comments,
     }
 
@@ -403,6 +643,7 @@ def api_songs():
                 "song_id": s["song_id"],
                 "filename": s["filename"],
                 "clean_stem": s["clean_stem"],
+                "norm_key": s["norm_key"],
             }
             for s in discover_repo_sheets()
         ],
@@ -423,6 +664,70 @@ def api_sheet_file():
         mimetype=guessed or "application/pdf",
         as_attachment=False,
     )
+
+
+@app.route("/api/sheet_analysis", methods=["GET"])
+def api_sheet_analysis():
+    """
+    楽譜PDFおよびお手本音声から、右手・左手・両手の音程ガイドバーデータ（96分割）を返す
+    """
+    song_id = request.args.get("song_id", "")
+    title = request.args.get("title", "")
+    part = request.args.get("part", "both")
+
+    matched = match_sheet_for_song(song_id, title)
+    sheet_info = {
+        "has_sheet": False,
+        "filename": "",
+        "page_count": 0,
+        "has_vector_notes": False,
+        "right_note_count": 0,
+        "left_note_count": 0,
+        "right_contour": [None] * 96,
+        "left_contour": [None] * 96,
+    }
+
+    if matched and matched["path"].exists():
+        sheet_info["has_sheet"] = True
+        sheet_info["filename"] = matched["filename"]
+        if matched["path"].suffix.lower() == ".pdf":
+            extracted = extract_sheet_tracks(matched["path"])
+            sheet_info.update(extracted)
+
+    # お手本音声からもパート別コンターを取得（PDFにベクター音符がない場合や補完用）
+    audio_contour = [None] * 96
+    duration_sec = 0.0
+    ref_json = REF_DIR / f"{song_id}_{part}.json"
+    if not ref_json.exists():
+        src_audio = find_audio_for_song_id(song_id, part=part)
+        if src_audio is not None:
+            try:
+                build_ref_json_from_audio(src_audio, ref_json, part=part)
+            except Exception:
+                pass
+
+    if ref_json.exists():
+        try:
+            data = json.loads(ref_json.read_text(encoding="utf-8"))
+            audio_contour = data.get("contour") or [None] * 96
+            duration_sec = float(data.get("raw_duration_sec") or data.get("duration_sec") or 0.0)
+        except Exception:
+            pass
+
+    if part == "right":
+        guide_contour = sheet_info["right_contour"] if sheet_info["has_vector_notes"] else audio_contour
+    elif part == "left":
+        guide_contour = sheet_info["left_contour"] if sheet_info["has_vector_notes"] else audio_contour
+    else:
+        guide_contour = audio_contour if any(x is not None for x in audio_contour) else sheet_info["right_contour"]
+
+    return jsonify({
+        "song_id": song_id,
+        "part": part,
+        "duration_sec": duration_sec,
+        "sheet": sheet_info,
+        "guide_contour": guide_contour,
+    })
 
 
 @app.route("/api/ref_audio", methods=["GET"])
@@ -448,16 +753,20 @@ def api_score():
     audio_file = request.files["audio"]
     song_id = request.form.get("song_id", "sample1")
     part = request.form.get("part", "both")
+    try:
+        expected_sec = float(request.form.get("expected_sec", "0") or 0)
+    except ValueError:
+        expected_sec = 0.0
 
     ref_path = REF_DIR / f"{song_id}_{part}.json"
     if not ref_path.exists():
-        alt_json = REF_DIR / f"{song_id}_both.json"
-        if alt_json.exists():
-            ref_path = alt_json
+        src_audio = find_audio_for_song_id(song_id, part=part)
+        if src_audio is not None:
+            build_ref_json_from_audio(src_audio, ref_path, part=part)
         else:
-            src_audio = find_audio_for_song_id(song_id, part=part)
-            if src_audio is not None:
-                build_ref_json_from_audio(src_audio, ref_path)
+            alt_json = REF_DIR / f"{song_id}_both.json"
+            if alt_json.exists():
+                ref_path = alt_json
             else:
                 fallback = REF_DIR / "sample1_both.json"
                 if fallback.exists():
@@ -467,7 +776,7 @@ def api_score():
                         jsonify({
                             "error": (
                                 f"お手本データ ({ref_path.name})"
-                                " が見つかりません。先に登録してください。"
+                                " が見つかりません。"
                             )
                         }),
                         404,
@@ -478,49 +787,10 @@ def api_score():
     os.close(fd)
     try:
         audio_file.save(tmp_input)
-        result = evaluate_performance(ref_path, tmp_input, part)
+        result = evaluate_performance(ref_path, tmp_input, part, expected_total_sec=expected_sec)
         return jsonify(result)
     except Exception as e:
         return jsonify({"error": f"解析エラー: {str(e)}"}), 500
-    finally:
-        if os.path.exists(tmp_input):
-            os.remove(tmp_input)
-
-
-@app.route("/api/register_ref", methods=["POST"])
-def api_register_ref():
-    """Web画面からお手本音源をアップロードしてJSON登録＆再生用音声保存をするエンドポイント"""
-    if "audio" not in request.files:
-        return jsonify({"error": "音声ファイルが送られていません"}), 400
-
-    audio_file = request.files["audio"]
-    song_id = request.form.get("song_id", "sample1")
-    part = request.form.get("part", "both")
-
-    suffix = Path(audio_file.filename or "ref.wav").suffix.lower() or ".wav"
-    if suffix not in AUDIO_EXTS:
-        suffix = ".wav"
-
-    fd, tmp_input = tempfile.mkstemp(suffix=suffix)
-    os.close(fd)
-    try:
-        audio_file.save(tmp_input)
-        for old_ext in AUDIO_EXTS:
-            old_audio = REF_DIR / f"{song_id}_{part}{old_ext}"
-            if old_audio.exists():
-                old_audio.unlink()
-
-        saved_audio = REF_DIR / f"{song_id}_{part}{suffix}"
-        shutil.copy2(tmp_input, saved_audio)
-
-        out_path = REF_DIR / f"{song_id}_{part}.json"
-        out_data = build_ref_json_from_audio(Path(tmp_input), out_path)
-        return jsonify({
-            "message": f"お手本を登録しました: {out_path.name}",
-            "duration_sec": round(float(out_data["duration_sec"]), 1),
-        })
-    except Exception as e:
-        return jsonify({"error": f"登録エラー: {str(e)}"}), 500
     finally:
         if os.path.exists(tmp_input):
             os.remove(tmp_input)
